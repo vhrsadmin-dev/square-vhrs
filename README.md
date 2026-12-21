@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Square · BGV Verification — React + MySQL
 
 The Square HTML prototype converted into a React application with a Node.js/Express API and a MySQL database.
@@ -467,3 +468,7 @@ TAT Master is already converted this way and is pixel-identical to the original.
   prototype. Sending them to real candidates needs a public, token-only endpoint.
 - **Uploaded files** (client agreements, logos) are stored as data inside MySQL with the prototype's 1.5 MB limit;
   move them to file or object storage before heavy use.
+=======
+# square-vhrs
+square-vhrs
+>>>>>>> 4e850462dcbcb2436628db4629e8c57360f59895
