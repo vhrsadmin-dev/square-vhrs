@@ -1,0 +1,10 @@
+{
+  "name": "square-bgv-local",
+  "private": true,
+  "description": "Run Square BGV on this computer. Everything is pre-installed: no npm install needed.",
+  "scripts": {
+    "start": "cd backend && node scripts/setup-db.js && node scripts/start.js",
+    "mail-check": "cd backend && node scripts/mail-check.js",
+    "reset-data": "cd backend && node scripts/setup-db.js --reset"
+  }
+}

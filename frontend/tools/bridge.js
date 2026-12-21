@@ -1,0 +1,99 @@
+/* Square ⇄ React bridge — loaded after every legacy module (classic script, global scope).
+   Copied to public/legacy/js/zz-bridge.js by tools/port-legacy.mjs.
+   window.SQ_BRIDGE is created by the React app (src/engine/bridge.js) before any legacy script runs. */
+(function () {
+  const B = window.SQ_BRIDGE;
+  if (!B) return;
+
+  /* 1 · data collections kept in MySQL, record by record (key field in brackets) */
+  B.attach({
+    keyed: {
+      CANDS: [CANDS, 'id'], BATCHES: [BATCHES, 'id'], USERS: [USERS, 'id'], CLIENTS: [CLIENTS, 'code'],
+      EMAILS: [EMAILS, 'id'], DUPES: [DUPES, 'id'], THIRD: [THIRD, 'id'], QC_ERRORS: [QC_ERRORS, 'id'],
+      INVOICES: [INVOICES, 'no'], VENDORS: [VENDORS, 'id'],
+      ...(typeof VASSIGN !== 'undefined' ? { VASSIGN: [VASSIGN, 'id'] } : {}),
+    },
+    /* lists without a record key are kept as one document each */
+    docs: {
+      NOTIFS, AUDIT, HOLIDAYS, PERMS, INTEGRATIONS, FORM_DATA, CLIENT_CHECKS, PERM_ROLES,
+      /* lists added by the v2 modules — only when that module is loaded */
+      ...(typeof TEAMS !== 'undefined' ? { TEAMS } : {}), ...(typeof PERM_PENDING !== 'undefined' ? { PERM_PENDING } : {}),
+      ...(typeof ACCESS_REVIEW !== 'undefined' ? { ACCESS_REVIEW } : {}), ...(typeof WA_TPLS !== 'undefined' ? { WA_TPLS } : {}),
+    },
+  });
+
+  /* 2 · the signed-in person, not the demo persona */
+  const me = ROLES.find(r => r.id === S.role);
+  if (me) { me.person = B.user.name; if (B.user.clientCode && /^client/.test(me.id)) { const cl = clientBy(B.user.clientCode); if (cl) me.scope = me.id === 'clientadmin' ? `Own org · ${cl.name.split(' ')[0]}` : 'Own submissions'; } }
+
+  /* 3 · role switcher ("view the app as …") stays a Super Admin preview tool */
+  const roleMenu = ACT.roleMenu, setRole = ACT.setRole;
+  ACT.roleMenu = el => B.user.role === 'superadmin' ? roleMenu(el) : toast(`Signed in as <b>${esc(B.user.name)}</b> · ${esc(me ? me.name : B.user.role)}`, 'info');
+  ACT.setRole = el => { if (B.user.role === 'superadmin') setRole(el); };
+
+  /* 4 · account actions handled by React */
+  ACT.sqSignOut = () => { closeAll(true); B.signOut(); };
+  ACT.sqChangePw = () => { closeAll(true); B.changePassword(); };
+
+
+  /* 5 · User Management: invite and edit now change real records and sign-in accounts
+        (the HTML version only showed a confirmation). Saving a staff record creates or updates
+        the person's account on the server; new accounts get a one-time temporary password. */
+  const canManage = () => ['superadmin', 'manager'].includes(B.user.role);
+  const userAudit = (act, obj) => AUDIT.unshift({ t: new Date().toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }).replace(',', ''), user: B.user.name, role: (ROLES.find(x => x.id === S.role) || {}).name || '', act, obj, ip: '—', sens: true });
+  const STAFF_ROLES = PERM_ROLES.slice(0, 7).concat(['QC Team Lead']);
+  const TEAM_NAMES = () => (typeof umTeams === 'function' ? umTeams().map(t => t.name) : ['Admin', 'Operations', 'Data Entry', 'CRT', 'Verification A', 'Verification B', 'QC']);
+  ACT.inviteUser = () => {
+    if (!canManage()) { toast('Only a Super Admin or Manager can add users', 'warn'); return; }
+    modal('Invite internal user', `<div class="form-grid">${field('Full name', inp({ id: 'sqIuName' }), { req: true })}${field('Work email', inp({ id: 'sqIuEmail', t: 'email' }), { req: true })}${field('Role', sel(STAFF_ROLES, { id: 'sqIuRole', v: 'Executive' }))}${field('Team', sel(TEAM_NAMES(), { id: 'sqIuTeam', v: 'Verification A' }))}${field('Skill (for routing)', sel(['—', 'Address / Field', 'Employment', 'Education', 'ID / Court'], { id: 'sqIuSkill' }))}${field('Capacity limit', inp({ id: 'sqIuCap', t: 'number', v: '30' }))}</div><div class="u-mt-3">${sw('Require MFA at first login', true, 'sqIuMfa')}</div><p class="small" id="sqIuErr" role="alert" style="color:var(--bad);margin-top:10px"></p>`,
+      { sub: 'A sign-in account is created with a temporary password.', foot: '<button class="btn" data-act="closeAll">Cancel</button><button class="btn primary" data-act="sqIuSave">Add user</button>' });
+  };
+  ACT.sqIuSave = () => {
+    const name = $('#sqIuName').value.trim(), email = $('#sqIuEmail').value.trim().toLowerCase(), err = $('#sqIuErr');
+    const bad = (m, f) => { err.textContent = m; $(f).focus(); };
+    if (!name) return bad('Enter the person’s full name.', '#sqIuName');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return bad('Enter a valid work email, like name@voltechhr.in.', '#sqIuEmail');
+    if (USERS.some(u => (u.email || '').toLowerCase() === email)) return bad('Someone already uses this email.', '#sqIuEmail');
+    const n = Math.max(0, ...USERS.map(u => +String(u.id).replace(/\D/g, '') || 0)) + 1;
+    const skill = $('#sqIuSkill').value, role = $('#sqIuRole').value;
+    const u = { id: `U${String(n).padStart(2, '0')}`, name, role, team: $('#sqIuTeam').value, email, status: 'Active', last: 'Never', cap: Math.max(0, +$('#sqIuCap').value || 0), load: 0, mfa: $('#sqIuMfa').checked, ...(skill !== '—' ? { skill } : {}) };
+    USERS.push(u); userAudit('user.create', `${u.id} · ${name} · ${role}`);
+    closeAll(); rerender(); toast(`${esc(name)} added · creating sign-in account…`); B.saveNow();
+  };
+  ACT.editUser = el => {
+    const u = USERS.find(x => x.id === el.dataset.id); if (!u) return;
+    if (!canManage()) { toast('Only a Super Admin or Manager can change users', 'warn'); return; }
+    modal(`Edit · ${esc(u.name)}`, `<div class="form-grid">${field('Role', sel(STAFF_ROLES, { id: 'sqEuRole', v: u.role }))}${field('Team', sel(TEAM_NAMES(), { id: 'sqEuTeam', v: u.team }))}${field('Capacity', inp({ id: 'sqEuCap', t: 'number', v: u.cap }))}${field('Status', sel(['Active', 'On Leave', 'Disabled'], { id: 'sqEuStatus', v: /^Inactive/.test(u.status) ? 'Disabled' : u.status }))}</div><div class="callout u-mt-3">${ic('key-round')}<div>Disabled users cannot sign in. Changes are recorded in the audit log.</div></div>`,
+      { sub: esc(u.email), foot: `<button class="btn ghost" data-act="sqResetPw" data-id="${u.id}" style="margin-right:auto">${ic('key-round', 'sm')}Reset password</button><button class="btn" data-act="closeAll">Cancel</button><button class="btn primary" data-act="sqEuSave" data-id="${u.id}">Save changes</button>` });
+  };
+  ACT.sqEuSave = el => {
+    const u = USERS.find(x => x.id === el.dataset.id); if (!u) return;
+    const before = `${u.role} · ${u.team} · ${u.cap} · ${u.status}`;
+    Object.assign(u, { role: $('#sqEuRole').value, team: $('#sqEuTeam').value.trim() || u.team, cap: Math.max(0, +$('#sqEuCap').value || 0), status: $('#sqEuStatus').value });
+    userAudit('user.update', `${u.id} · ${before} → ${u.role} · ${u.team} · ${u.cap} · ${u.status}`);
+    closeAll(); rerender(); toast(`${esc(u.name)} updated`); B.saveNow();
+  };
+  ACT.sqResetPw = async el => {
+    const u = USERS.find(x => x.id === el.dataset.id); if (!u) return;
+    closeAll();
+    try { await B.saveNow(); await B.resetPassword(u.id); userAudit('user.password.reset', `${u.id} · ${u.name}`); } catch (e) { toast(esc(e.message), 'bad'); }
+  };
+
+  /* 6 · pages rewritten as React components replace their template views */
+  const RV_MENUS = {}; let rvN = 0;
+  ACT.sqRvMenu = el => {
+    const items = (RV_MENUS[el.dataset.mid] || (() => []))();
+    menu(el, items.map(i => { if (!i || !i.run) return i; const a = `__rv${rvN = (rvN + 1) % 64}`; ACT[a] = () => { $$('.menu').forEach(m => m.remove()); i.run(); }; return { ...i, act: a }; }));
+  };
+  B.legacy = {
+    get CATALOG() { return CATALOG; }, get CHECK_TEAMS() { return CHECK_TEAMS; }, get CANDS() { return CANDS; }, get CLIENTS() { return CLIENTS; },
+    get role() { return S.role; },
+    iconPaths: n => ICONS[n] || ICONS.circle, emptyHtml: (t, s, i) => empty(t, s, i),
+    pageNav: () => phNav(), navDesc: id => NAV_DESC[id], registerMenu: (id, fn) => { RV_MENUS[id] = fn; },
+    catTeam: t => catTeam(t), toast: (m, t) => toast(m, t), rerender: () => rerender(), go: r => go(r),
+    act: (name, data = {}) => { const el = document.createElement('button'); Object.entries(data).forEach(([k, v]) => { el.dataset[k] = v; }); return ACT[name](el); },
+  };
+  (B.reactViews || []).forEach(name => {
+    VIEWS[name] = () => { AFTER.push(() => B.mountViews()); return `<div class="sq-react-view" data-rview="${name}"></div>`; };
+  });
+})();

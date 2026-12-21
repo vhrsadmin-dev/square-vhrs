@@ -1,0 +1,8 @@
+node_modules
+dist
+.env
+# generated from legacy-source by tools/port-legacy.mjs (npm run dev / build)
+public/css
+public/Asset
+public/legacy
+public/ocr

@@ -1,0 +1,37 @@
+/* =====================================================================
+   Square · Dropdown (js/select.js) — every <select> except multi-selects,
+   the spreadsheet grid's in-cell dropdowns and data-native ones
+   ===================================================================== */
+select{cursor:pointer}
+select[aria-expanded=true]{border-color:var(--sq-blue-600);box-shadow:var(--focus-ring)}
+
+.sl-pop{position:fixed;z-index:calc(var(--z-overlay, 1000) + 20);display:flex;flex-direction:column;max-height:min(340px,calc(100vh - 24px));padding:6px;background:var(--surface);border:1px solid var(--border);border-radius:14px;box-shadow:0 18px 48px -16px rgb(var(--sq-navy-rgb, 15 23 42) / .35),0 2px 6px rgb(var(--sq-navy-rgb, 15 23 42) / .08);font-family:var(--font);color:var(--ink);opacity:0;transform:translateY(-4px) scale(.98);transition:opacity .12s ease,transform .12s ease}
+.sl-pop.in{opacity:1;transform:none}
+.sl-s{position:relative;flex:none;margin:0 0 6px}
+.sl-s svg{position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--ink-3);pointer-events:none}
+.sl-q{width:100%;height:34px;padding:0 10px 0 32px;border:1px solid var(--border-2);border-radius:10px;background:var(--surface-2);color:var(--ink);font:inherit;font-size:var(--fs-md, 13px);outline:none}
+.sl-q:focus{border-color:var(--sq-blue-600);background:var(--surface);box-shadow:var(--focus-ring)}
+.sl-l{list-style:none;margin:0;padding:0;overflow-y:auto;overscroll-behavior:contain;outline:none;scrollbar-width:thin}
+.sl-o{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:36px;padding:7px 10px;border-radius:9px;font-size:var(--fs-md, 13px);line-height:1.35;color:var(--ink);cursor:pointer}
+.sl-o>span{min-width:0;overflow-wrap:anywhere}
+.sl-o svg{flex:none;color:var(--sq-blue-600)}
+.sl-o.act{background:var(--surface-3)}
+.sl-o.on{background:var(--sq-blue-50, #eef2ff);color:var(--sq-blue-800);font-weight:600}
+.sl-o.on.act{background:var(--sq-blue-75, #e0e7ff)}
+.sl-o.ph{color:var(--ink-3)}
+.sl-o.dis{opacity:.4;cursor:not-allowed}
+.sl-g{padding:10px 10px 4px;font-size:var(--fs-2xs, 11px);font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--ink-3)}
+.sl-g:first-child{padding-top:4px}
+.sl-none{padding:14px 10px;font-size:var(--fs-sm, 12.5px);color:var(--ink-3);text-align:center}
+html[data-mode=dark] .sl-o.on{background:rgb(var(--sq-blue-600-rgb) / .22);color:var(--sq-blue-100, #dbe4ff)}
+html[data-mode=dark] .sl-o.on.act{background:rgb(var(--sq-blue-600-rgb) / .3)}
+html[data-mode=dark] .sl-o svg{color:var(--sq-blue-200)}
+
+/* phones: bottom sheet */
+.sl-scrim{position:fixed;inset:0;z-index:calc(var(--z-overlay, 1000) + 19);background:rgb(var(--sq-navy-950-rgb, 2 6 23) / .4);animation:slFade .15s}
+@keyframes slFade{from{opacity:0}}
+.sl-pop.sheet{left:0;right:0;bottom:0;top:auto;max-height:70vh;padding:12px 12px calc(12px + env(safe-area-inset-bottom));border-radius:20px 20px 0 0;border-bottom:0;transform:translateY(24px)}
+.sl-pop.sheet.in{transform:none}
+.sl-pop.sheet .sl-o{min-height:46px;font-size:15px}
+.sl-pop.sheet .sl-q{height:42px;font-size:16px}
+@media (prefers-reduced-motion:reduce){.sl-pop,.sl-pop.sheet{transition:none}}

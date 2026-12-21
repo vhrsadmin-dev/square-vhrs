@@ -1,0 +1,89 @@
+SQUARE BGV - RUN ON THIS COMPUTER
+=================================
+
+Everything is already installed and built. You do NOT need "npm install".
+
+You need
+  - Node.js 18 or newer      https://nodejs.org  (LTS)
+  - MySQL running            e.g. XAMPP Control Panel -> MySQL -> Start
+
+Start
+  1. Open a terminal (PowerShell, Command Prompt or the VS Code terminal) in this folder.
+  2. Run:   npm start
+  3. Open   http://localhost:4000
+  4. Sign in:  arun.p@voltechhr.in   /   Square@2026
+     (you are asked to choose your own password the first time)
+  Keep the terminal open while you use Square. Press Ctrl+C to stop.
+
+  "npm start" prepares the database the first time and keeps your data on every later start.
+
+Other accounts (same starting password Square@2026)
+  Manager        meena.r@voltechhr.in
+  Team Lead      suresh.k@voltechhr.in
+  CRT            priya.s@voltechhr.in
+  Data Entry     lakshmi.v@voltechhr.in
+  QC Team Lead   vignesh.m@voltechhr.in
+  Executive      deepak.t@voltechhr.in
+  Client Admin   rahul.menon@zentrix.example
+
+If MySQL has a password
+  Open backend\.env and set DB_USER / DB_PASSWORD, then run npm start again.
+
+If port 4000 is busy
+  Change PORT=4000 in backend\.env (then open http://localhost:<new port>).
+
+XAMPP: allow bigger saves (uploaded agreement files)
+  XAMPP Control Panel -> MySQL -> Config -> my.ini -> set  max_allowed_packet=64M  -> restart MySQL.
+
+Start again with the original sample data
+  npm run reset-data      (deletes all Square data and accounts, then loads the sample data)
+
+Email and Zoho (optional)
+  Escalation and vendor emails: fill in the SMTP_ lines in backend\.env, then npm start again.
+  Mail: nothing to set on the server. Each person opens Inbox -> Set up Zoho Mail
+    and enters their Zoho email + app password (Zoho: Settings -> Mail Accounts -> IMAP access on;
+    accounts.zoho.in -> Security -> App Passwords -> Generate). Square then copies all their received
+    and sent emails into MySQL and keeps them up to date while "npm start" is running.
+    Recommended before anyone sets up a mailbox: add a line  ZOHO_TOKEN_KEY=<any long random text>
+    to backend\.env and never change it
+    (it encrypts the saved app passwords).
+  Zoho Cliq (and the optional OAuth way for Zoho Mail): fill in the ZOHO_ lines (README explains how).
+
+Zoho Cliq (chat button at the bottom-right)
+  Cliq always signs in with Zoho OAuth (Cliq has no app passwords). Open the chat button: either enter your own
+  Zoho API client there (api-console.zoho.in -> Add Client -> Server-based Applications; the redirect URI to
+  register is shown in the panel) or ask the administrator to fill ZOHO_CLIENT_ID / ZOHO_CLIENT_SECRET in
+  backend\.env for everyone. Then Connect Zoho and accept the Cliq access Zoho asks for.
+
+If sign-in says "The Square server isn't running" (before: "Request failed (500)")
+  The page opened, but the Square server behind it is not answering: the npm start window was closed or
+  stopped, or you opened the development page (npm run dev, port 5173) without the backend running.
+  Start it from the Square folder with  npm start  and keep that window open.
+If it says "Square can't reach its MySQL database": start MySQL in the XAMPP Control Panel.
+
+If the screen says "Can't reach the Square server"
+  The browser lost the connection to Square. Square now retries on its own, and npm start restarts the server
+  by itself if it ever stops. If the message stays: check the black npm start window is still open and MySQL
+  (XAMPP) is running. Any server error is written to backend\logs\server-errors.log - send that file if it repeats.
+
+Zoho Mail problems
+  "The mail server's security certificate was not accepted" / "...is inspecting secure connections"
+    Your firewall or antivirus checks secure connections. Always start Square with  npm start  -
+    it then trusts the certificates installed in Windows (the same ones your browser trusts).
+    Check from the Square folder:   npm run mail-check
+      every line should show a tick. A cross shows who signed the certificate and what to do.
+    Still failing: ask IT to exclude *.zoho.in (imappro.zoho.in, smtppro.zoho.in) from SSL inspection,
+    or get the firewall's root certificate as a .pem file and add to backend\.env:
+      MAIL_CA_FILE=C:\certs\firewall-root.pem          then npm start again.
+  "Your Zoho account isn't connected yet" (Zoho OAuth)
+    Click Connect Zoho and sign in to Zoho. The OAuth way needs a Zoho API client: either your own
+    (Client ID + Secret in Settings, made in api-console.zoho.in -> Server-based Applications, with the
+    redirect URI shown in Settings) or one in backend\.env (ZOHO_CLIENT_ID / ZOHO_CLIENT_SECRET).
+    Easier: use "Zoho email + app password" instead - it needs no API client.
+  Without them everything else works; the screens say when an email was not sent.
+
+Updating from an earlier copy
+  Keep your backend\.env, replace the other files, run npm start. New tables are added; your data is kept.
+
+Changing the code
+  See README.md. Rebuilding the frontend needs "npm install" in frontend\ (fix the npm certificate first).

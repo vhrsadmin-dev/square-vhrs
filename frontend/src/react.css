@@ -1,0 +1,36 @@
+/* Styles for the React-owned pieces (dialogs, save indicator, start-up error).
+   They use the Square design tokens from /css/global.css so they match the rest of the app. */
+
+.sq-rdlg-layer{position:fixed;inset:0;z-index:calc(var(--z-overlay, 100) + 20)}
+.sq-rdlg-scrim{position:absolute;inset:0;background:rgb(var(--sq-blue-800-rgb, 0 41 163) / .6);animation:sq-fade .18s ease}
+.sq-rdlg{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(560px,calc(100vw - 24px));max-height:calc(100vh - 40px);
+  display:flex;flex-direction:column;overflow:hidden;background:var(--surface,#fff);color:var(--ink,#0b1f4d);border-radius:var(--r-2xl,18px);
+  box-shadow:0 12px 40px rgb(var(--sq-ink-900-rgb, 4 3 7) / .18);animation:sq-pop .2s var(--ease, ease)}
+.sq-rdlg .m-h .ibtn{font-size:15px;line-height:1}
+@keyframes sq-fade{from{opacity:0}}
+@keyframes sq-pop{from{opacity:0;transform:translate(-50%,-48%) scale(.98)}}
+@media (prefers-reduced-motion:reduce){.sq-rdlg,.sq-rdlg-scrim{animation:none}}
+
+.sq-err{color:var(--bad,#d64545);font-size:var(--fs-sm,13px);font-weight:500}
+.hint.sq-err{display:block;margin-top:4px}
+.sq-link{background:none;border:0;padding:0;color:var(--accent,#0029a3);cursor:pointer;font:inherit;text-decoration:underline;text-underline-offset:2px}
+.sq-pw{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13.5px;padding:3px 7px;border-radius:6px;background:var(--surface-2,#f3f5fa);user-select:all}
+
+/* save indicator */
+.sq-save{position:fixed;left:50%;transform:translateX(-50%);bottom:16px;z-index:var(--z-toast,200);display:flex;align-items:center;gap:8px;max-width:min(460px,calc(100vw - 32px));
+  padding:8px 12px;border-radius:999px;background:var(--surface,#fff);color:var(--ink-2,#33415c);font-size:12.5px;font-weight:500;
+  border:1px solid var(--border,#e3e7ef);box-shadow:0 6px 20px rgb(0 0 0 / .08)}
+.sq-save .sq-dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--ok,#0f8a4f)}
+.sq-save.saving .sq-dot{background:var(--accent,#0029a3);animation:sq-pulse 1s ease-in-out infinite}
+.sq-save.error{border-radius:12px;color:var(--bad,#d64545)}
+.sq-save.error .sq-dot{background:var(--bad,#d64545)}
+.sq-save .btn{margin-left:4px}
+@keyframes sq-pulse{50%{opacity:.35}}
+@media (max-width:700px){.sq-save{bottom:76px}}
+
+/* start-up failure / session ended */
+.sq-fatal{position:fixed;inset:0;z-index:300;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center;background:var(--bg,#f6f8fc)}
+.sq-fatal h1{font-size:22px}
+.sq-fatal p{max-width:520px;color:var(--ink-3,#5b6478)}
+.sq-fatal.sq-overlay{background:rgb(var(--sq-blue-800-rgb, 0 41 163) / .55);color:#fff}
+.sq-fatal.sq-overlay p{color:#e8ecf8}
