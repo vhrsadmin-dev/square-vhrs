@@ -1,4 +1,5 @@
-import { memo, useEffect, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { bootEngine } from './boot.js';
 import { useAuth } from '../auth/AuthContext.jsx';
 import ChangePasswordDialog from '../components/ChangePasswordDialog.jsx';
@@ -16,6 +17,8 @@ export default function AppHost() {
   const [pw, setPw] = useState(user.mustChangePassword ? 'forced' : null);
   const [temp, setTemp] = useState(null);       // { title?, list }
   const [ended, setEnded] = useState(false);
+  const navigate = useNavigate(), location = useLocation();
+  const nav = useRef(navigate); nav.current = navigate;
 
   useEffect(() => {
     bootEngine({
@@ -24,16 +27,20 @@ export default function AppHost() {
       provisioned: list => setTemp(t => ({ list: [...(t?.list || []), ...list] })),
       sessionEnded: () => setEnded(true),
       tempPasswords: (list, title) => setTemp({ list, title }),
+      navigate: (path, opts) => nav.current(path, opts),
     }).then(() => {
       setPhase('ready');
       /* back from Zoho sign-in */
       const z = new URLSearchParams(window.location.search).get('zoho');
       if (z) {
         window.toast?.({ connected: 'Zoho connected · your Mail and Cliq are now available', denied: 'Zoho connection was cancelled', failed: 'Zoho connection failed — try again' }[z] || 'Zoho', z === 'connected' ? 'ok' : 'warn');
-        window.history.replaceState(null, '', `${window.location.pathname}${window.location.hash}`);
+        nav.current(window.location.pathname, { replace: true });
       }
     }).catch(e => { setError(e.message); setPhase('error'); window.sqReady?.(); });
   }, [logout]);
+
+  /* the address changed (a link, Back / Forward, or a page opened by the screens): show that page */
+  useEffect(() => { if (phase === 'ready') window.sqRouteChanged?.(); }, [location.pathname, location.search, phase]);
 
   return (
     <>
@@ -63,7 +70,7 @@ export default function AppHost() {
         <div className="sq-fatal sq-overlay" role="alertdialog" aria-labelledby="sq-ended">
           <h1 id="sq-ended">Your session has ended</h1>
           <p>Sign in again to keep working. Changes made in the last few seconds may need to be repeated.</p>
-          <button className="btn primary" onClick={() => { sessionStorage.setItem('sq.after-login', window.location.hash); window.location.replace('/login'); }}>Sign in again</button>
+          <button className="btn primary" onClick={() => { sessionStorage.setItem('sq.after-login', window.location.pathname + window.location.search); window.location.replace('/login'); }}>Sign in again</button>
         </div>
       )}
     </>

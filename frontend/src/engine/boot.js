@@ -24,7 +24,7 @@ const loadScript = src => new Promise((resolve, reject) => {
   document.body.appendChild(s);
 });
 
-/** ui: { signOut, changePassword, provisioned(list), sessionEnded } supplied by AppHost */
+/** ui: { signOut, changePassword, provisioned(list), sessionEnded, navigate(path, opts) } supplied by AppHost */
 export function bootEngine(ui) {
   if (booted) return booted;
   booted = (async () => {
@@ -39,6 +39,9 @@ export function bootEngine(ui) {
 
     window.SQ_BRIDGE = {
       user: boot.user,
+      navigate: (path, opts) => ui.navigate(path, opts),
+      access: boot.access || null,                          // roles & permissions of the signed-in person (v2-rbac.js)
+      reloadAccess: async () => { window.SQ_BRIDGE.access = await api('/rbac/me'); return window.SQ_BRIDGE.access; },   // React Router: the screens change the address through it
       attach,
       reactViews: Object.keys(REACT_VIEWS),
       mountViews: () => mountViews(window.SQ_BRIDGE.legacy),

@@ -95,7 +95,7 @@ export function start(h) {
   started = true;
   const later = () => setTimeout(() => schedule(), 0);   // after the screen's own handlers have run
   ['click', 'change', 'input', 'keyup', 'drop', 'submit', 'pointerup'].forEach(ev => document.addEventListener(ev, later, true));
-  window.addEventListener('hashchange', later);
+  window.addEventListener('sq:route', later);
   setInterval(() => { if (!inflight && document.visibilityState === 'visible') flush(); }, POLL);
   const urgent = () => flush({ keepalive: true });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') urgent(); });
