@@ -514,6 +514,10 @@ const INTEGRATIONS = [
   { n: 'ClamAV', d: 'Attachment malware scan', ic: 'shield-check', st: 'Connected', calls: '0 threats / 30d' },
 ];
 
+/* Live app (React + MySQL): every business record comes from the database. The sample records above are only for the
+   stand-alone HTML preview, so they are cleared here — Square starts empty until people add their own data. */
+if (window.SQ_BRIDGE) [USERS, CLIENTS, CANDS, BATCHES, EMAILS, DUPES, THIRD, QC_ERRORS, NOTIFS, AUDIT, INVOICES, VENDORS].forEach(a => a.splice(0));
+
 /* ================= CORE: helpers, shell, router, components ================= */
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -696,7 +700,7 @@ document.addEventListener('keydown', e => {
 }, true);
 document.addEventListener('scroll', e => { if (SEL.pop && !(e.target.closest && e.target.closest('#selPop'))) selClose(true); }, true);
 window.addEventListener('resize', () => selClose(true));
-window.addEventListener('hashchange', () => selClose(true));
+window.addEventListener('sq:route', () => selClose(true));
 const sel = (opts, o = {}) => `<select class="select ${o.c || ''}" ${o.id ? `id="${o.id}"` : ''} ${o.req ? 'data-required' : ''} ${o.attr || ''}>${o.ph ? `<option value="">${o.ph}</option>` : ''}${opts.map(x => { const [v, l] = Array.isArray(x) ? x : [x, x]; return `<option value="${esc(v)}" ${o.v === v ? 'selected' : ''}>${esc(l)}</option>`; }).join('')}</select>`;
 const ta = (o = {}) => `<textarea class="textarea" ${o.id ? `id="${o.id}"` : ''} placeholder="${esc(o.ph || '')}" ${o.req ? 'data-required' : ''}>${esc(o.v || '')}</textarea>`;
 const sw = (l, on = false, id = '') => `<label class="switch"><input type="checkbox" ${on ? 'checked' : ''} ${id ? `id="${id}"` : ''}><i></i><span>${l}</span></label>`;
@@ -810,9 +814,13 @@ const navKey = (r = S.route) => {
 /* the menu entry of the open page (none for detail pages such as a case file) */
 const navItem = () => { const id = NAV_PARENT[S.route] ? S.route : navKey(); return (isClient() ? CNAV : [...NAV, ...NAV_MORE, ...CNAV]).flatMap(g => g.items).find(i => i[0] === id) || null; };
 const isClient = () => S.role === 'clientadmin' || S.role === 'clientuser';
-const navRole = L => L.map(g => ({ g: g.g, items: g.items.filter(i => !i[3] || i[3].includes(S.role)) })).filter(g => g.items.length);
+/* may the person open this menu page? v2-rbac.js replaces it with roles + per-user permissions */
+let pageCan = i => !i[3] || i[3].includes(S.role);
+const navRole = L => L.map(g => ({ g: g.g, items: g.items.filter(i => pageCan(i)) })).filter(g => g.items.length);
+/* pages without a menu entry that can still be opened from inside other pages: page → () => may open */
+const HIDDEN_OK = {};
 const navFor = () => navRole(isClient() ? CNAV : NAV), moreFor = () => isClient() ? [] : navRole(NAV_MORE);
-const allowed = r => (r === 'candidate' && !isClient()) || r === 'login' || (typeof cstRouteOk === 'function' && cstRouteOk(r)) || navAll().some(i => i[0] === r || (NAV_AT[i[0]] || [])[0] === r) || (!isClient() && r === 'portal' && ['superadmin', 'manager'].includes(S.role)) || (!isClient() && r.startsWith('portal') && ['superadmin', 'manager'].includes(S.role)) || (!isClient() && r === 'mailview');   // mailview: an email opened in its own tab
+const allowed = r => (r === 'candidate' && !isClient()) || r === 'login' || (HIDDEN_OK[r] && HIDDEN_OK[r]()) || (typeof cstRouteOk === 'function' && cstRouteOk(r)) || navAll().some(i => i[0] === r || (NAV_AT[i[0]] || [])[0] === r) || (!isClient() && r === 'portal' && ['superadmin', 'manager'].includes(S.role)) || (!isClient() && r.startsWith('portal') && ['superadmin', 'manager'].includes(S.role)) || (!isClient() && r === 'mailview');   // mailview: an email opened in its own tab
 const TITLES = Object.fromEntries([...NAV, ...NAV_MORE, ...CNAV].flatMap(g => g.items.map(i => [i[0], [i[1], g.g]])));
 TITLES.dashboard = ['Dashboard', '']; TITLES.candidate = ['Candidate case file', 'Case Management']; TITLES.login = ['Sign in', ''];
 
@@ -863,7 +871,7 @@ function bnavModel() {
 const bnBadge = n => n ? `<em class="${n === '!' ? 'hot' : ''}" aria-hidden="true">${n === '!' ? '' : n > 99 ? '99+' : n}</em>` : '';
 function bnavHTML() {
   return '<span class="bn-ind" aria-hidden="true"></span>' + bnavModel().map(x => x.link
-    ? `<a href="#${x.link[0]}" class="bn-it" data-r="${x.link[0]}" aria-label="${esc(x.link[1])}" data-tip="${esc(x.label)}"><span class="bn-ic">${ic(x.link[2])}${bnBadge(x.link[4])}</span>${bnLabel(x.label)}</a>`
+    ? `<a href="/${x.link[0]}" class="bn-it" data-r="${x.link[0]}" aria-label="${esc(x.link[1])}" data-tip="${esc(x.label)}"><span class="bn-ic">${ic(x.link[2])}${bnBadge(x.link[4])}</span>${bnLabel(x.label)}</a>`
     : `<button type="button" class="bn-it bn-grp" data-act="bnavGrp" data-g="${esc(x.g.g)}" aria-haspopup="menu" aria-expanded="false" aria-label="${esc(x.g.g)}"><span class="bn-ic">${ic(x.icon)}${bnBadge(bnSum(x.g.items))}</span>${bnLabel(x.label)}</button>`).join('');
 }
 function bnavSync() {
@@ -916,7 +924,7 @@ function bnPopShow(btn, focusFirst) {
     if (switching) p.classList.add('glide'); else { p.classList.remove('in', 'glide'); void p.offsetWidth; }
     p.setAttribute('aria-label', name);
     p.innerHTML = `<div class="bp-h"><span class="bp-ic">${ic(x.icon, 'sm')}</span><b>${esc(name)}</b><span class="bp-n">${x.g.items.length} pages</span></div>
-     <div class="bp-l">${x.g.items.map(i => `<a href="#${i[0]}" role="menuitem" data-r="${i[0]}" class="${i[0] === r ? 'on' : ''}" ${i[0] === r ? 'aria-current="page"' : ''}><span class="bp-i">${ic(i[2], 'sm')}</span><span class="bp-t">${esc(i[1])}</span>${i[4] ? `<em class="${i[4] === '!' ? 'hot' : ''}">${i[4] === '!' ? '' : i[4]}</em>` : ''}</a>`).join('')}</div>`;
+     <div class="bp-l">${x.g.items.map(i => `<a href="/${i[0]}" role="menuitem" data-r="${i[0]}" class="${i[0] === r ? 'on' : ''}" ${i[0] === r ? 'aria-current="page"' : ''}><span class="bp-i">${ic(i[2], 'sm')}</span><span class="bp-t">${esc(i[1])}</span>${i[4] ? `<em class="${i[4] === '!' ? 'hot' : ''}">${i[4] === '!' ? '' : i[4]}</em>` : ''}</a>`).join('')}</div>`;
   }
   const list = p.querySelector('.bp-l');
   if (switching) list.classList.add('swap');
@@ -961,7 +969,7 @@ function bindBnav() {
 }
 const NAV_ICON = { 'Mailbox': 'mail', 'Case Management': 'folder-kanban', 'Operations': 'briefcase', 'Quality & Reports': 'shield-check', 'Master Setup': 'settings' };
 S.navOpen = (() => { try { return JSON.parse(localStorage.getItem('sq.navopen')) || {}; } catch (_) { return {}; } })();
-const navLink = i => `<a href="#${i[0]}" data-r="${i[0]}" title="${esc(i[1])}" ${i[5] ? 'class="sub"' : ''}>${ic(i[2])}<span class="lbl">${i[1]}</span>${i[4] ? `<span class="cnt ${i[4] === '!' ? 'hot' : ''}">${i[4]}</span>` : ''}</a>`;
+const navLink = i => `<a href="/${i[0]}" data-r="${i[0]}" title="${esc(i[1])}" ${i[5] ? 'class="sub"' : ''}>${ic(i[2])}<span class="lbl">${i[1]}</span>${i[4] ? `<span class="cnt ${i[4] === '!' ? 'hot' : ''}">${i[4]}</span>` : ''}</a>`;
 function navHTML() {
   return navFor().map(g => {
     if (g.items.length === 1) return `<div class="nav-solo">${navLink(g.items[0])}</div>`;
@@ -998,15 +1006,20 @@ function backSync() {
   const tip = can ? 'Go back to previous page' : 'Go to Dashboard';
   b.title = tip; b.setAttribute('aria-label', tip);
 }
-const UM_ALIAS = { roles: 'access', customers: 'clients' };   // Roles & Permissions and Client Master now live inside User Management
+const UM_ALIAS = { roles: 'access', customers: 'clients' };
+/* old page → [page, tab group, tab]: pages that became a tab of another page. Modules add entries. */
+const RT_ALIAS = {};   // Roles & Permissions and Client Master now live inside User Management
 function render() {
-  const iv = /^#invite\/(.+)$/.exec(location.hash); if (iv) { ivRoute(decodeURIComponent(iv[1])); return; }   // candidate portal
-  let r = (location.hash || '').replace('#', '') || (isClient() ? 'portal' : 'dashboard');
-  if (UM_ALIAS[r]) { S.tab.um = UM_ALIAS[r]; if (r === 'roles' && !['roles', 'matrix', 'pending', 'review'].includes(S.tab.users)) S.tab.users = 'roles'; r = 'users'; history.replaceState(history.state, '', '#users'); }   // old menu links → User Management sections
+  const iv = /^invite\/(.+)$/.exec(pathRoute()); if (iv) { ivRoute(iv[1]); return; }   // candidate portal (/invite/<code>)
+  const asked = pathRoute();
+  let r = asked || (isClient() ? 'portal' : 'dashboard');
+  if (UM_ALIAS[r]) { S.tab.um = UM_ALIAS[r]; if (r === 'roles' && !['roles', 'matrix', 'pending', 'review'].includes(S.tab.users)) S.tab.users = 'roles'; r = 'users'; setAddress('/users'); }   // old menu links → User Management sections
+  if (RT_ALIAS[r]) { const [to, tg, tv] = RT_ALIAS[r]; S.tab[tg] = tv; r = to; setAddress('/' + to); }   // a page that is now a tab of another page (/batch-allocation → /batches)
   const at = NAV_AT[r];   // menu item that opens part of a shared page
   if (at && navAll().some(i => i[0] === r)) { if (!at[2].includes(S.tab[at[1]])) S.tab[at[1]] = at[2][0]; r = at[0]; }
   if (!VIEWS[r]) r = isClient() ? 'portal' : 'dashboard';
   if (!allowed(r)) { r = isClient() ? 'portal' : 'dashboard'; }
+  if (r !== asked && !NAV_AT[asked] && pathRoute() === asked) setAddress('/' + r + location.search);   // "/", an unknown page or one this role can't open: show the page that opened
   S.route = r;
   navTrack();
   Object.keys(CH).forEach(k => { CH[k].destroy(); delete CH[k]; }); AFTER = [];
@@ -1057,7 +1070,30 @@ function revealInit(root) {
   els.filter(el => !els.some(o => o !== el && o.contains(el))).forEach(el => { el.classList.add('rv'); RV_IO.observe(el); });
 }
 function afterRender() { chartDefaults(); const q = AFTER; AFTER = []; q.forEach(f => { try { f(); } catch (e) { console.error(e); } }); }
-const go = r => { if (location.hash === '#' + r) render(); else location.hash = r; };
+/* ---------- page addresses: real paths (/dashboard, /users, /settings …), kept by React Router ----------
+   pathRoute()       the page in the address bar: "/users" → "users", "/invite/AB12" → "invite/AB12"
+   go(r)             open a page (adds a history entry; Back returns to the page before)
+   setAddress(path)  correct the address without opening anything (no history entry)
+   Every page change fires the window event "sq:route" (it used to be "hashchange"). */
+const pathRoute = () => { try { return decodeURIComponent(location.pathname).replace(/^\/+|\/+$/g, ''); } catch (e) { return location.pathname.replace(/^\/+|\/+$/g, ''); } };
+const routePath = r => '/' + String(r || '').replace(/^[#/]+/, '');
+const rtKey = () => location.pathname + location.search;
+let RT_KEY = rtKey();
+const navTo = (path, replace) => { const nav = window.SQ_BRIDGE && SQ_BRIDGE.navigate; if (nav) nav(path, { replace: !!replace }); else try { history[replace ? 'replaceState' : 'pushState'](history.state, '', path); } catch (e) { /* page opened from a file: no addresses */ } };
+const setAddress = path => { if (path !== rtKey()) navTo(path, true); RT_KEY = rtKey(); };
+function routeChanged() { if (rtKey() === RT_KEY) return; RT_KEY = rtKey(); window.dispatchEvent(new Event('sq:route')); }
+window.sqRouteChanged = routeChanged;            // React Router calls this when the address changes (links, Back, Forward)
+const go = r => { const p = routePath(r); if (p === location.pathname) { render(); return; } navTo(p); queueMicrotask(routeChanged); };
+/* links to app pages (href="/users") open inside the app; new tab, Ctrl/⌘-click and downloads still work as usual */
+document.addEventListener('click', e => {
+  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  const a = e.target.closest && e.target.closest('a[href]'); if (!a || a.closest('[contenteditable=true]')) return;
+  const h = a.getAttribute('href');
+  if (h === '#' || h === '') { e.preventDefault(); return; }   // action links (data-act) never change the address
+  if (a.hasAttribute('data-act') || (a.target && a.target !== '_self') || a.hasAttribute('download') || !/^\/(?!\/)/.test(h) || /^\/(api|u)(\/|$)/.test(h)) return;
+  e.preventDefault(); const u = new URL(h, location.origin);
+  if (u.search) { navTo(u.pathname + u.search); queueMicrotask(routeChanged); } else go(u.pathname);
+});
 /* highlight the menu, set the breadcrumb and keep the address in step with the open page or tab */
 function navMark() {
   const r = S.route, nk = navKey(r), own = NAV_PARENT[r] && !isClient();
@@ -1065,7 +1101,7 @@ function navMark() {
   const [t, g] = TITLES[own ? r : nk] || TITLES[r] || [r, ''];
   $('#crumbs').innerHTML = `${g ? `<span class="cr-path">${esc(g)}</span><span class="cr-path">${ic('chevron-right', 'sm')}</span>` : ''}<b>${esc(t)}</b>`;
   document.title = `${t} · Square`;
-  if (!own && NAV_AT[nk] && location.hash !== '#' + nk) history.replaceState(history.state, '', '#' + nk);
+  if (!own && NAV_AT[nk] && pathRoute() !== nk) setAddress('/' + nk);
   S.nk = nk; setTimeout(() => { const a = $('#nav a.on'); if (a) a.scrollIntoView({ block: 'nearest' }); }, 420);
 }
 function rerender() { const y = window.scrollY; $('#main').innerHTML = VIEWS[S.route](); if (navKey() !== S.nk) navMark(); afterRender(); window.scrollTo(0, y); }
@@ -1301,7 +1337,7 @@ const ACT = {
   prefReset: () => { PREF = { ...PREF_DEF }; applyTheme(); refreshCharts(); $('#themeDrawer .m-b').innerHTML = themeBody(); toast('Display preferences reset'); },
   cmdk: () => openCmdk(),
   roleMenu: el => menu(el, [{ h: 'View the app as… (demo role switcher)' }, ...ROLES.map(r => ({ l: `${r.name} — ${r.person}`, ic: ['clientadmin', 'clientuser'].includes(r.id) ? 'globe' : 'user', act: 'setRole', data: `data-v="${r.id}"`, on: S.role === r.id }))]),
-  setRole: el => { S.role = el.dataset.v; closeAll(true); $('#root').innerHTML = ''; const r = ROLES.find(x => x.id === S.role); location.hash = isClient() ? 'portal' : 'dashboard'; render(); toast(`Now viewing as <b>${r.name}</b> · scope: ${r.scope}`, 'info'); },
+  setRole: el => { S.role = el.dataset.v; closeAll(true); $('#root').innerHTML = ''; const r = ROLES.find(x => x.id === S.role); go(isClient() ? 'portal' : 'dashboard'); toast(`Now viewing as <b>${r.name}</b> · scope: ${r.scope}`, 'info'); },
   userMenu: el => menu(el, [{ h: ROLES.find(r => r.id === S.role).person }, { l: 'My profile & MFA', ic: 'user', act: 'profile' }, { l: 'Display settings', ic: 'palette', act: 'theme' }, { l: 'Keyboard shortcuts', ic: 'circle-help', act: 'shortcuts' }, ...(moreFor().length ? [{ l: 'More pages', ic: 'layout-grid', act: 'morePages' }] : []), '-', { l: 'Sign out', ic: 'log-out', act: 'go', data: 'data-r="login"', danger: true }]),
   profile: () => modal('My profile', `<div class="row u-mb-4">${av(ROLES.find(r => r.id === S.role).person, 'lg')}<div><h3>${ROLES.find(r => r.id === S.role).person}</h3><p class="muted">${ROLES.find(r => r.id === S.role).name}</p></div></div><div class="form-grid">${field('Email', inp({ v: 'user@voltechhr.in' }))}${field('Mobile', inp({ v: '+91 98400 00000' }))}${field('Language', sel(['English', 'தமிழ் (Tamil)', 'हिन्दी (Hindi)']))}${field('Notification digest', sel(['Real-time', 'Hourly', 'Daily 9:00']))}</div><hr class="divider">${sw('Two-factor authentication (TOTP)', true)}<p class="hint faint tiny u-mt-6px">Accounts are disabled after 45 days of inactivity or HR exit.</p>`, { ok: 'Save profile', onOk: () => toast('Profile saved') }),
   shortcuts: () => modal('Keyboard shortcuts', `<div class="kv">${[['Ctrl / ⌘ + K', 'Command palette & global search'], ['G then D', 'Go to Dashboard'], ['G then C', 'Go to Candidates'], ['G then Q', 'Go to QC Review'], ['N', 'New candidate'], ['T', 'Display settings'], ['Esc', 'Close dialog / drawer']].map(([k, v]) => `<dt><kbd>${k}</kbd></dt><dd>${v}</dd>`).join('')}</div>`, { foot: `<button class="btn primary" data-act="closeAll">Got it</button>`, size: 'sm' }),
@@ -1393,7 +1429,7 @@ document.addEventListener('keydown', e => {
   if (e.key === '?') ACT.shortcuts();
 });
 ACT.cmdScope = el => { CMD.scope = el.dataset.s; const i = $('#cmdIn'); if (!el.dataset.keep && /^\//.test(i.value)) i.value = ''; CMD_SEL = 0; cmdRender(i.value); i.focus(); };
-window.addEventListener('hashchange', render);
+window.addEventListener('sq:route', render);
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (PREF.mode === 'system') { applyTheme(); refreshCharts(); } });
 new MutationObserver(() => { if (PREF.mode === 'system') { const m = resolvedMode(); if (document.documentElement.dataset.mode !== m) { applyTheme(); refreshCharts(); } } }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 const VIEWS = {};
@@ -1590,7 +1626,7 @@ function ddOpen(anchor, html, cls = '') {
 addEventListener('mousedown', e => { if (DD.el && !DD.el.contains(e.target) && !DD.anchor.contains(e.target)) ddClose(); }, true);
 addEventListener('scroll', e => { if (DD.el && !DD.el.contains(e.target)) ddClose(); }, true);
 addEventListener('resize', () => ddClose());
-addEventListener('hashchange', () => ddClose());
+addEventListener('sq:route', () => ddClose());
 const ddList = (k, q = '') => { const d = FX_DD[k], cur = S.fx[k], ql = q.toLowerCase(), opts = [['', d.label], ...d.opts].filter(o => !ql || o[1].toLowerCase().includes(ql));
   return opts.length ? opts.map(([v, l]) => `<button type="button" role="option" class="dd-o ${cur === v ? 'on' : ''}" aria-selected="${cur === v}" data-act="fxPick" data-k="${k}" data-v="${esc(v)}"><span>${esc(l)}</span>${cur === v ? ic('check', 'sm') : ''}</button>`).join('') : '<div class="dd-none">No matches</div>'; };
 ACT.fxDD = el => {
@@ -3766,7 +3802,7 @@ ACT.clang = el => { S.clang = el.dataset.v; rerender(); };
 S.lstep = 0;
 VIEWS.login = () => `<div class="login"><div class="login-art"><div class="row"><span class="sq-logo xl" role="img" aria-label="Square by VHRS"></span></div><div><h1>Every check, every clock, every owner — in <em>one place.</em></h1><p>Intake to report for Voltech HR Services' background verification unit, with DPDP-ready consent, maker-checker reports and live SLA escalation.</p></div><div class="lstats">${[['Checks verified (YTD)', '48,210'], ['On-time rate', '93.4%'], ['Clients', '7']].map(([a, b]) => `<div><b>${b}</b><span>${a}</span></div>`).join('')}</div></div>
  <div class="login-form"><form style="width:min(380px,100%)" data-form="loginSubmit">${S.lstep === 0 ? `<h2 style="font-size:24px">Sign in</h2><p class="muted" style="margin:6px 0 22px">Internal staff and client portal users</p>${seg(['Internal', 'Client portal'], 'Internal', 'ltype')}<div class="col" style="margin-top:18px;gap:14px">${field('Work email', inp({ t: 'email', v: 'arun.p@voltechhr.in' }))}${field('Password', inp({ t: 'password', v: 'demo-password' }))}<div class="row between"><label class="check"><input type="checkbox" checked> Remember this device</label><a href="#" class="small">Forgot password?</a></div><button class="btn primary" style="height:44px">Continue</button></div>` : `<h2 style="font-size:24px">Two-factor check</h2><p class="muted" style="margin:6px 0 22px">Enter the code from your authenticator app</p><div class="otp">${[...Array(6)].map((_, i) => `<input maxlength="1" inputmode="numeric" aria-label="Digit ${i + 1}" value="${'731905'[i]}">`).join('')}</div><button class="btn primary" style="height:44px;width:100%;margin-top:22px">Verify & sign in</button><button type="button" class="btn ghost" style="width:100%;margin-top:8px" data-act="lback">Use a different account</button>`}<p class="tiny faint" style="margin-top:22px;text-align:center">Protected by MFA, IP allow-list and session limits. Accounts disable after 45 days of inactivity.</p></form></div></div>`;
-ACT.loginSubmit = () => { if (S.lstep === 0) { S.lstep = 1; render(); } else { S.lstep = 0; $('#root').innerHTML = ''; location.hash = isClient() ? 'portal' : 'dashboard'; render(); toast('Signed in · MFA verified'); } };
+ACT.loginSubmit = () => { if (S.lstep === 0) { S.lstep = 1; render(); } else { S.lstep = 0; $('#root').innerHTML = ''; go(isClient() ? 'portal' : 'dashboard'); toast('Signed in · MFA verified'); } };
 ACT.lback = () => { S.lstep = 0; render(); };
 
 /* ---------- CHECK FORMS (BVS data-entry forms from views/applicants) ---------- */
@@ -4185,6 +4221,8 @@ ACT.prefImport = () => modal('Import settings', `<p class="muted small u-mb-10px
 <script src="js/v2-mail-extras.js"></script>
 <script src="js/v2-usermgmt.js"></script>
 <script src="js/v2-batch-candidate.js"></script>
+<script src="js/v2-rbac.js"></script>
+<script src="js/v2-teams-temp.js"></script>
 <script src="js/v2-menu.js"></script>
 <script src="js/v2-tables.js"></script>
 <script>applyTheme(); render(); sqReady();</script>
