@@ -476,25 +476,6 @@ const VENDORS = [
   { id: 'V-25', name: 'NorthStar Verifiers', type: 'Address / field', region: 'Maharashtra, Karnataka', open: 11, tat: 5.0, quality: 88, rate: '₹420 / visit', geo: true },
 ];
 
-const PERMS = [
-  ['Dashboard', 'Full', 'All / portfolio', 'Team', 'Own batches', 'Own work', 'QC queue', 'Own checks', 'Own org', 'Own org'],
-  ['Candidates', 'All', 'All / portfolio', 'Team', 'Assigned', 'Assigned', 'QC items', 'Assigned checks', 'Own org', 'Own submissions'],
-  ['Batches', 'CRUD', 'CRUD', 'Team edit', 'Assigned edit', 'View', 'View', 'View', 'Create, view', 'Create, view'],
-  ['Assign / reassign / revoke', 'Yes', 'Yes', 'Team', 'To DE in own batch', 'No', 'QC lead only', 'No', 'No', 'No'],
-  ['Upload documents', 'Yes', 'Yes', 'Yes', 'Yes', 'Yes', 'Evidence', 'Evidence', 'Own org', 'Own org'],
-  ['Download documents', 'Yes', 'Yes', 'Team', 'Assigned', 'Assigned', 'QC items', 'Assigned', 'Reports', 'Reports'],
-  ['Sensitive documents', 'Logged', 'Logged', 'By permission', 'By permission', 'Masked', 'Logged', 'By permission', 'No', 'No'],
-  ['Perform verification', 'No', 'Override + reason', 'Yes', 'No', 'No', 'No', 'Yes', 'No', 'No'],
-  ['QC approve / reject', 'No', '2nd review', 'QC TL', 'No', 'No', 'Yes', 'No', 'No', 'No'],
-  ['Exception approval', 'Yes', 'Yes', 'No', 'No', 'No', 'No', 'No', 'Acknowledge', 'No'],
-  ['Reports', 'Approve', 'Approve', 'Generate', 'No', 'No', 'Checker', 'No', 'Download', 'If allowed'],
-  ['MIS', 'All', 'All / portfolio', 'Team', 'Own', 'Own', 'QC MIS', 'Own', 'Client MIS', 'Limited'],
-  ['User management', 'All + roles', 'Internal users', 'No', 'No', 'No', 'No', 'No', 'Own client users', 'No'],
-  ['Audit log', 'Full read-only', 'Operational', 'Team', 'Own', 'Own', 'Own', 'Own', 'Own downloads', 'No'],
-  ['Masters / pricing / billing', 'Yes', 'Checklist, SLA, pricing', 'No', 'No', 'No', 'View QC checklists', 'No', 'Own invoices', 'No'],
-];
-const PERM_ROLES = ['Super Admin', 'Manager', 'Team Lead', 'CRT', 'Data Entry', 'QC', 'Executive', 'Client Admin', 'Client User'];
-
 const HOLIDAYS = [
   { d: '25 Dec 2026', n: 'Christmas', scope: 'All' }, { d: '01 Jan 2027', n: 'New Year', scope: 'All' }, { d: '14 Jan 2027', n: 'Pongal', scope: 'Tamil Nadu' },
   { d: '15 Jan 2027', n: 'Thiruvalluvar Day', scope: 'Tamil Nadu' }, { d: '26 Jan 2027', n: 'Republic Day', scope: 'All' }, { d: '19 Feb 2027', n: 'Chhatrapati Shivaji Jayanti', scope: 'Maharashtra (MRB)' },
@@ -789,7 +770,7 @@ const NAV_AT = {
   inbox: ['intake', 'intake', ['f1', 'f2', 'f3', 'f4', 'unmapped', 'exceptions', 'activity']], sent: ['intake', 'intake', ['sent']], duplicates: ['intake', 'intake', ['dupes']],
   ...Object.fromEntries(CHECK_TEAMS.map(t => ['vf-' + t.id, ['verification', 'vteam', [t.id]]])),
   'qc-allocation': ['qc', 'qc', ['assign']], 'qc-verification': ['qc', 'qc', ['review', 'returned', 'exceptions']],
-  users: ['users', 'users', ['users', 'clientusers']], roles: ['users', 'users', ['matrix', 'pending', 'review']],
+  users: ['users', 'users', ['users', 'roles', 'matrix']],
   'status-master': ['settings', 'set', ['statuses']], 'email-templates': ['settings', 'set', ['emailtpl']], settings: ['settings', 'set', ['dupes', 'integrations', 'notify', 'security', 'appearance']],
 };
 const NAV_DESC = {
@@ -1013,7 +994,7 @@ function render() {
   const iv = /^invite\/(.+)$/.exec(pathRoute()); if (iv) { ivRoute(iv[1]); return; }   // candidate portal (/invite/<code>)
   const asked = pathRoute();
   let r = asked || (isClient() ? 'portal' : 'dashboard');
-  if (UM_ALIAS[r]) { S.tab.um = UM_ALIAS[r]; if (r === 'roles' && !['roles', 'matrix', 'pending', 'review'].includes(S.tab.users)) S.tab.users = 'roles'; r = 'users'; setAddress('/users'); }   // old menu links → User Management sections
+  if (UM_ALIAS[r]) { S.tab.um = UM_ALIAS[r]; if (r === 'roles' && !['roles', 'matrix'].includes(S.tab.users)) S.tab.users = 'roles'; r = 'users'; setAddress('/users'); }   // old menu links → User Management sections
   if (RT_ALIAS[r]) { const [to, tg, tv] = RT_ALIAS[r]; S.tab[tg] = tv; r = to; setAddress('/' + to); }   // a page that is now a tab of another page (/batch-allocation → /batches)
   const at = NAV_AT[r];   // menu item that opens part of a shared page
   if (at && navAll().some(i => i[0] === r)) { if (!at[2].includes(S.tab[at[1]])) S.tab[at[1]] = at[2][0]; r = at[0]; }
@@ -3082,7 +3063,7 @@ VIEWS.qc = () => {
   const t = S.tab.qc || 'assign';
   const qcC = CANDS.filter(c => c.group === 'QC' || c.status === 'Verified – Discrepancy').slice(0, 10);
   const body = { assign: qcAssign, review: qcReview, returned: qcReturned, exceptions: qcExceptions }[t](qcC);
-  return `${head('QC review', 'After the verification team completes every check, the case is assigned to the QC Team Lead, who allocates a reviewer — never the preparer. Reviewers check Data Entry and verification work, record mistakes, reject and return, or approve.', `${btn('Error taxonomy', { c: 'ghost', ic: 'list-checks', act: 'go', data: 'data-r="catalogue"' })}${btn('QC analytics', { ic: 'chart-column', act: 'go', data: 'data-r="qcanalytics"' })}`)}
+  return `${head('QC review', 'After the verification team completes every check, the case is assigned to the QC Team Lead, who allocates a reviewer — never the preparer. Reviewers check Data Entry and verification work, record mistakes, reject and return, or approve.', `${btn('QC analytics', { ic: 'chart-column', act: 'go', data: 'data-r="qcanalytics"' })}`)}
   <div class="grid g4 u-mb-gap">${kpi({ l: 'Awaiting assignment', v: 6, ic: 'user-check', tone: 'warn' })}${kpi({ l: 'In review', v: 8, ic: 'clipboard-check' })}${kpi({ l: 'Returned for correction', v: 3, ic: 'circle-x', tone: 'bad' })}${kpi({ l: 'Exception approvals', v: 2, ic: 'shield-alert', tone: 'pause' })}</div>
   <div class="card u-overflow-hidden">${tabs([['assign', 'Assign reviewers', 6], ['review', 'Review workspace', 8], ['returned', 'Returned', 3], ['exceptions', 'Exception approvals', 2]], t, 'qc', 'pad')}${body}</div>`;
 };
@@ -3135,7 +3116,7 @@ VIEWS.reports = () => {
   setTimeout(repFit);
   return `${head('Reports', 'Review the report, edit the summary and send it to a checker. Once approved, the version is locked and delivered to the client.', btn('Report templates', { ic: 'file-text', act: 'go', data: 'data-r="forms"' }))}
   <div class="card u-overflow-hidden">${tabs([['compose', 'Ready to compose', list.length], ['checker', 'Awaiting checker', 4], ['delivered', 'Delivered', 37], ['versions', 'Re-issues & versions', 3]], t, 'rep', 'pad')}
-  ${t === 'compose' ? repCompose(list) : t === 'checker' ? repChecker() : t === 'delivered' ? repDelivered() : repVersions()}</div>`;
+  ${t === 'compose' ? (list.length ? repCompose(list) : `<div class="card-b">${empty('No reports to compose', 'Cases that pass QC are listed here for the final report.', 'file-check-2')}</div>`) : t === 'checker' ? repChecker() : t === 'delivered' ? repDelivered() : repVersions()}</div>`;
 };
 /* ---- case → report data (same five statuses as the printed report) ---- */
 const REP_ST = { 'Verified – Clear': 'Positive', 'QC Approved': 'Positive', Closed: 'Positive', Negative: 'Negative', 'Verified – Discrepancy': 'Neutral', 'Unable to Verify': 'Dilemma' };
@@ -3436,38 +3417,17 @@ ACT.catFormOpen = el => { try { sessionStorage.setItem('sq.ft.open', el.dataset.
 ACT.catFormNew = el => { const k = catBy(el.dataset.code); go('forms'); setTimeout(() => ftCreateDetails({ fmt: 'standard', vt: k.code === 'COURT' ? 'Court Records' : k.cat }), 120); };
 
 VIEWS.catalogue = () => {
-  const t = S.tab.cat || 'checks';
-  return `${head('Verification catalogue', 'Check masters grouped by verification team — Address, Employment, Education and Checks — with TAT, required documents, routes, default pricing and each check\'s data-entry form; packages that compute a candidate checklist; and the QC checklist / error taxonomy.', (t === 'packages' ? btn('New package', { c: 'primary', ic: 'plus', act: 'catPkgNew' }) : btn('New check type', { c: 'primary', ic: 'plus', act: 'catNew' })))}
-  <div class="card u-overflow-hidden">${tabs([['checks', 'Check masters', CATALOG.length], ['packages', 'Packages', Object.keys(PACKAGES).length], ['education', 'Education routes'], ['qcl', 'QC checklist & taxonomy']], t, 'cat', 'pad')}
+  const t = S.tab.cat === 'packages' ? 'packages' : 'checks';
+  return `${head('Verification catalogue', 'Check masters grouped by verification team — Address, Employment, Education and Checks — with TAT, required documents, default pricing and each check\'s data-entry form; and packages that compute a candidate checklist.', (t === 'packages' ? btn('New package', { c: 'primary', ic: 'plus', act: 'catPkgNew' }) : btn('New check type', { c: 'primary', ic: 'plus', act: 'catNew' })))}
+  <div class="card u-overflow-hidden">${tabs([['checks', 'Check masters', CATALOG.length], ['packages', 'Packages', Object.keys(PACKAGES).length]], t, 'cat', 'pad')}
   ${t === 'checks' ? catTeamView()
-      : t === 'packages' ? `<div class="card-b"><div class="grid g3">${Object.entries(PACKAGES).map(([p, codes]) => `<div class="check-card"><div class="row between"><h3>${p}</h3><b>${inr(codes.reduce((a, c) => a + catBy(c).price, 0))}</b></div><p class="faint small">${codes.length} checks · max TAT ${Math.max(...codes.map(c => catBy(c).tatd))} wd</p><div class="row tight">${ckSort(codes).map(c => `<span class="tag">${catBy(c).name.replace(' verification', '').replace('Education – ', 'Edu ')}</span>`).join('')}</div><div class="row end">${btn('Edit', { c: 'xs', ic: 'pencil', act: 'catPkgEdit', data: `data-p="${esc(p)}"` })}</div></div>`).join('')}</div></div>`
-        : t === 'education' ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>Route</th><th>Coverage / speed</th><th>Cost profile</th><th>Use</th></tr></thead><tbody>${[['DigiLocker / NAD (consent)', 'CBSE, many boards, growing universities / instant', 'Low per call via partner', 'First choice'], ['Board / university portals', 'Several institutions / 1–5 days', 'Portal fee (pass-through)', 'Second'], ['Direct institution request', 'All / 7–30 days', 'University fee ₹300–₹2,000+ plus courier', 'No digital route'], ['BGV vendor network', 'Vendor-dependent / 3–10 days', 'Per check by quote', 'Remote institutions']].map(r => `<tr><td><b>${r[0]}</b></td><td class="small">${r[1]}</td><td class="small">${r[2]}</td><td>${tchip(r[3], 'accent')}</td></tr>`).join('')}</tbody></table></div><div class="card-b"><div class="callout">${ic('graduation-cap')}<div>10th, 12th, UG and PG are separate check instances. The UGC fake-university list is checked first.</div></div></div>`
-          : `<div class="card-b"><div class="grid g2"><div>${card('QC checklist', `<div class="col u-gap-2">${['Candidate details', 'Document authenticity', 'Completeness & consistency', 'Employment history', 'Resume & gaps', 'Report accuracy'].map(x => `<label class="check"><input type="checkbox" checked> ${x}</label>`).join('')}</div>`)}</div><div>${card('Error taxonomy', `<div class="col u-gap-2">${ERR_CATS.map(e => `<div class="row between"><span>${e}</span><span class="tag">Active</span></div>`).join('')}<hr class="divider"><div class="row tight">${tchip('Critical', 'bad')}${tchip('Major', 'warn')}${tchip('Minor', '')}<span class="faint small">Severity levels</span></div>`)}</div></div></div>`}</div>`;
+      : `<div class="card-b"><div class="grid g3">${Object.entries(PACKAGES).map(([p, codes]) => `<div class="check-card"><div class="row between"><h3>${p}</h3><b>${inr(codes.reduce((a, c) => a + catBy(c).price, 0))}</b></div><p class="faint small">${codes.length} checks · max TAT ${Math.max(...codes.map(c => catBy(c).tatd))} wd</p><div class="row tight">${ckSort(codes).map(c => `<span class="tag">${catBy(c).name.replace(' verification', '').replace('Education – ', 'Edu ')}</span>`).join('')}</div><div class="row end">${btn('Edit', { c: 'xs', ic: 'pencil', act: 'catPkgEdit', data: `data-p="${esc(p)}"` })}</div></div>`).join('')}</div></div>`}</div>`;
 };
 
 /* ---------- VENDORS ---------- */
-VIEWS.vendors = () => `${head('Field vendors', 'Field and specialist vendors work inside the system. Field agents upload geo-tagged evidence through a mobile-web link — no app install.', btn('Add vendor', { c: 'primary', ic: 'plus', act: 'toastAct', data: 'data-m="Vendor onboarding form opened"' }))}
- <div class="grid g-main"><div class="col u-gap-gap">
-  ${table('vendors', { key: 'id', rows: VENDORS, search: false, cols: [{ k: 'name', l: 'Vendor', r: v => `<b>${v.name}</b><div class="faint tiny">${v.id} · ${v.region}</div>` }, { k: 'type', l: 'Service', r: v => tchip(v.type, 'info') }, { k: 'open', l: 'Open tasks', cls: 'num' }, { k: 'tat', l: 'Avg TAT (d)', cls: 'num' }, { k: 'quality', l: 'Quality', r: v => `<div style="min-width:80px">${bar(v.quality, v.quality >= 95 ? 'ok' : v.quality >= 90 ? 'warn' : 'bad')}<span class="tiny faint">${v.quality}%</span></div>` }, { k: 'rate', l: 'Rate', r: v => `<span class="small">${v.rate}</span>` }, { k: 'geo', l: 'Geo-tag', r: v => v.geo ? tchip('Required', 'ok') : '<span class="faint small">N/A</span>' }] })}
-  ${card('Field tasks', `<div class="tbl-wrap"><table class="t stack-sm"><thead><tr><th>Task</th><th>Candidate</th><th>Vendor / agent</th><th>Scheduled</th><th>Status</th></tr></thead><tbody>${[['FT-3301', 'Murugan S · Address', 'TrueAddress · Ravi K', '24 Nov 16:00', 'Agent en route', 'info'], ['FT-3302', 'Vasanth Kumar · Address', 'TrueAddress · Selvi M', '23 Nov', 'Evidence uploaded', 'ok'], ['FT-3303', 'Imran Khan · Police', 'Southern Police Verif.', '22 Nov', 'At police station', 'warn'], ['FT-3304', 'Rincy · Drug test', 'MedLab Partners', '25 Nov 10:00', 'Scheduled', ''], ['FT-3305', 'Ajith Balaji · Address', 'NorthStar · Prakash', '21 Nov', 'Rescheduled ×2', 'bad']].map(r => `<tr><td data-l="Task" class="mono small">${r[0]}</td><td data-l="Candidate">${r[1]}</td><td data-l="Vendor" class="small">${r[2]}</td><td data-l="When" class="small">${r[3]}</td><td data-l="Status">${tchip(r[4], r[5])}</td></tr>`).join('')}</tbody></table></div>`, { raw: true, sub: '' })}
- </div>
- ${card('Agent mobile-web preview', `<div class="phone"><div class="notch"></div><div class="scr"><div class="row between"><b style="font-family:var(--font-display)">Field task FT-3301</b>${tchip('Live GPS', 'ok')}</div><p class="faint tiny" style="margin:4px 0 12px">Address verification · Murugan S</p><div class="map" style="height:150px"><div class="rad" style="left:50%;top:50%;width:90px;height:90px"></div><div class="pin" style="left:50%;top:50%">${ic('map-pin')}</div></div><p class="tiny faint u-mt-6px">You are 38 m from the declared address ✓</p><div class="col" style="gap:8px;margin-top:12px">${['Door / house number photo', 'Street photo', 'Landmark photo', 'Neighbour confirmation'].map((x, i) => `<div class="doc-tile" style="padding:9px;align-items:center"><span class="li-ic ${i < 2 ? 'ok' : ''}">${ic(i < 2 ? 'check' : 'camera', 'sm')}</span><span class="small grow">${x}</span>${i < 2 ? '<span class="tiny faint">geo ✓</span>' : `<button class="btn xs">Capture</button>`}</div>`).join('')}</div>${field('Residence status', sel(['Owned', 'Rented', 'Family', 'Not residing']))}<div style="height:8px"></div>${field('Remarks', ta({ ph: 'Observations' }))}<button class="btn primary" style="width:100%;margin-top:12px">${ic('upload', 'sm')}Submit evidence</button></div></div>`, { sub: 'Geo-tagged uploads, works on any phone browser' })}</div>`;
+/* Vendor Master: js/v2-vendors.js */
 
-/* ---------- USERS & ROLES ---------- */
-VIEWS.users = () => {
-  const t = S.tab.users || 'users';
-  return `${head('Users & roles', 'Access = Role (actions) × Scope (records) × Data class (fields / documents), enforced server-side on every request. Permission changes are maker-checker with before/after values; quarterly access reviews run in-app.', btn('Invite user', { c: 'primary', ic: 'user-plus', act: 'inviteUser' }))}
-  <div class="card u-overflow-hidden">${tabs([['users', 'Internal users', USERS.length], ['matrix', 'Role × permission matrix'], ['pending', 'Pending changes', 2], ['review', 'Access review'], ['clientusers', 'Client users', 6]], t, 'users', 'pad')}
-  ${t === 'users' ? `<div style="padding:0">${table('usersT', { key: 'id', rows: USERS, filters: [{ k: 'role', l: 'Role', opts: [...new Set(USERS.map(u => u.role))] }, { k: 'status', l: 'Status', opts: [...new Set(USERS.map(u => u.status))] }],
-    cols: [{ k: 'name', l: 'User', r: u => person(u.name, u.email) }, { k: 'role', l: 'Role', r: u => tchip(u.role, 'accent') }, { k: 'team', l: 'Team' }, { k: 'skill', l: 'Skill', r: u => `<span class="small">${u.skill || '—'}</span>` }, { k: 'cap', l: 'Capacity', r: u => u.cap ? `${u.load}/${u.cap}` : '—', cls: 'num' }, { k: 'mfa', l: 'MFA', r: u => u.mfa ? tchip('On', 'ok') : tchip('Off', 'bad') }, { k: 'status', l: 'Status', r: u => tchip(u.status, u.status === 'Active' ? 'ok' : u.status === 'On Leave' ? 'pause' : 'bad') }, { k: 'last', l: 'Last active', r: u => `<span class="small">${u.last}</span>` }, { k: 'act', l: '', sort: false, r: u => `<button class="btn xs ghost" data-act="editUser" data-id="${u.id}">Edit</button>` }] }).replace('class="card tblcard"', 'class="tblcard"')}</div>`
-      : t === 'matrix' ? `<div class="tbl-wrap"><table class="t matrix"><thead><tr><th>Area</th>${PERM_ROLES.map(r => `<th>${r}</th>`).join('')}</tr></thead><tbody>${PERMS.map(row => `<tr><td><b class="small">${row[0]}</b></td>${row.slice(1).map(v => `<td class="small" style="white-space:normal;min-width:96px">${v === 'No' ? '<span class="faint">—</span>' : v === 'Yes' || v === 'CRUD' || v === 'Full' || v === 'All' ? `<span style="color:var(--ok);font-weight:600">${v}</span>` : v}</td>`).join('')}</tr>`).join('')}</tbody></table></div><div class="card-f"><span class="faint small grow">Assigned = records assigned now or previously · Team = records of the Team Lead's reports · Own org = user's client_id. Defaults shown; all configurable.</span>${btn('Propose change', { c: 'sm primary', act: 'permChange' })}</div>`
-        : t === 'pending' ? `<div class="card-b"><div class="col">${[['Executive', 'documents.sensitive.view', 'By permission', 'Granted to role', 'Meena Raghavan', '24 Nov 14:47'], ['Client Admin (Coromandel)', 'reports.download.all_users', 'Client Admin only', 'All client users', 'Arun Prakash', '24 Nov 11:02']].map(r => `<div class="check-card"><div class="row between"><div><b>${r[0]} · <span class="mono small">${r[1]}</span></b><div class="faint small">Requested by ${r[4]} · ${r[5]}</div></div>${tchip('Awaiting checker', 'warn')}</div><table class="cmp"><tr><th>Before</th><th>After</th></tr><tr><td>${r[2]}</td><td><b>${r[3]}</b></td></tr></table><div class="row end">${btn('Reject', { c: 'sm', act: 'toastAct', data: 'data-m="Change rejected"' })}${btn('Approve', { c: 'sm primary', act: 'toastAct', data: 'data-m="Permission change approved · Super Admin alerted"' })}</div></div>`).join('')}</div></div>`
-          : t === 'review' ? `<div class="card-b"><div class="row between u-mb-3"><div><h3>Q4 2026 access review</h3><p class="faint small">Due 31 Dec · 11 of 17 users reviewed</p></div><div style="width:200px">${bar(65)}</div></div><div class="tbl-wrap card u-no-shadow"><table class="t stack-sm"><thead><tr><th>User</th><th>Role</th><th>Flags</th><th>Decision</th></tr></thead><tbody>${USERS.slice(6, 17).map(u => `<tr><td data-l="User">${person(u.name)}</td><td data-l="Role">${u.role}</td><td data-l="Flags">${u.status.startsWith('Inactive') ? tchip('Inactive 46 days — auto-disabled', 'bad') : !u.mfa ? tchip('MFA off', 'warn') : '<span class="faint small">—</span>'}</td><td data-l="Decision">${seg(['Keep', 'Modify', 'Revoke'], u.status.startsWith('Inactive') ? 'Revoke' : 'Keep', 'ar' + u.id)}</td></tr>`).join('')}</tbody></table></div></div>`
-            : `<div class="tbl-wrap"><table class="t"><thead><tr><th>User</th><th>Client</th><th>Role</th><th>MFA</th><th>Last login</th></tr></thead><tbody>${[['Rahul Menon', 'ZTX', 'Client Admin'], ['Sneha Iyer', 'ZTX', 'Client User'], ['Ananya Kulkarni', 'MRB', 'Client Admin'], ['Aditi Sharma', 'CFT', 'Client Admin'], ['Nikhil Varghese', 'BPB', 'Client Admin'], ['Senthil Murugan', 'KVL', 'Client User']].map(r => `<tr><td>${person(r[0])}</td><td><span class="tag">${r[1]}</span></td><td>${tchip(r[2], 'accent')}</td><td>${tchip('On', 'ok')}</td><td class="small">Today</td></tr>`).join('')}</tbody></table></div>`}</div>`;
-};
-ACT.inviteUser = () => modal('Invite internal user', `<div class="form-grid">${field('Full name', inp({ req: true }), { req: true })}${field('Work email', inp({ t: 'email', req: true }), { req: true })}${field('Role', sel(PERM_ROLES.slice(0, 7)))}${field('Team', sel(['Data Entry', 'CRT', 'Verification A', 'Verification B', 'QC', 'Operations']))}${field('Skill (for routing)', sel(['—', 'Address / Field', 'Employment', 'Education', 'ID / Court']))}${field('Capacity limit', inp({ v: '30' }))}</div><div class="u-mt-3">${sw('Require MFA at first login', true)}</div>`, { ok: 'Send invite', onOk: () => toast('Invitation sent · role assignment logged') });
-ACT.editUser = el => { const u = USERS.find(x => x.id === el.dataset.id); modal(`Edit · ${u.name}`, `<div class="form-grid">${field('Role', sel(PERM_ROLES.slice(0, 7).concat(['QC Team Lead']), { v: u.role }))}${field('Team', inp({ v: u.team }))}${field('Capacity', inp({ v: u.cap }))}${field('Status', sel(['Active', 'On Leave', 'Disabled'], { v: u.status }))}</div><div class="callout warn u-mt-3">${ic('key-round')}<div>Role changes go to a checker with before/after values.</div></div>`, { ok: 'Submit change', onOk: () => toast('Change submitted for approval') }); };
-ACT.permChange = () => modal('Propose permission change', `<div class="form-grid">${field('Role', sel(PERM_ROLES))}${field('Permission', sel(['documents.sensitive.view', 'identifier.unmask', 'export.bulk', 'reports.approve', 'assignment.reassign']))}${field('Current', inp({ v: 'By permission', ro: true }))}${field('Proposed', sel(['Granted', 'Revoked', 'Logged only']))}<div class="full">${field('Justification', ta({ req: true }), { req: true })}</div></div>`, { ok: 'Submit to checker', onOk: () => toast('Submitted · maker-checker') });
+/* ---------- USERS & ROLES: js/v2-usermgmt.js, js/v2-users.js, js/v2-rbac.js ---------- */
 
 /* ---------- AUDIT & COMPLIANCE ---------- */
 VIEWS.audit = () => {
@@ -4224,6 +4184,7 @@ ACT.prefImport = () => modal('Import settings', `<p class="muted small u-mb-10px
 <script src="js/v2-rbac.js"></script>
 <script src="js/v2-teams-temp.js"></script>
 <script src="js/v2-menu.js"></script>
+<script src="js/v2-workflow.js"></script>
 <script src="js/v2-tables.js"></script>
 <script>applyTheme(); render(); sqReady();</script>
 </body>
