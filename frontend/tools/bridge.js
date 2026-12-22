@@ -15,21 +15,26 @@
     },
     /* lists without a record key are kept as one document each */
     docs: {
-      NOTIFS, AUDIT, HOLIDAYS, PERMS, INTEGRATIONS, FORM_DATA, CLIENT_CHECKS, PERM_ROLES,
+      NOTIFS, AUDIT, HOLIDAYS, INTEGRATIONS, FORM_DATA, CLIENT_CHECKS,
       /* lists added by the v2 modules — only when that module is loaded */
-      ...(typeof TEAMS !== 'undefined' ? { TEAMS } : {}), ...(typeof PERM_PENDING !== 'undefined' ? { PERM_PENDING } : {}),
-      ...(typeof ACCESS_REVIEW !== 'undefined' ? { ACCESS_REVIEW } : {}), ...(typeof WA_TPLS !== 'undefined' ? { WA_TPLS } : {}),
+      ...(typeof TEAMS !== 'undefined' ? { TEAMS } : {}), ...(typeof WA_TPLS !== 'undefined' ? { WA_TPLS } : {}),
     },
   });
 
   /* 2 · the signed-in person, not the demo persona */
   const me = ROLES.find(r => r.id === S.role);
-  if (me) { me.person = B.user.name; if (B.user.clientCode && /^client/.test(me.id)) { const cl = clientBy(B.user.clientCode); if (cl) me.scope = me.id === 'clientadmin' ? `Own org · ${cl.name.split(' ')[0]}` : 'Own submissions'; } }
+  if (me) { me.person = B.user.name; if (B.access) me.name = B.access.roleName; if (B.user.clientCode && /^client/.test(me.id)) { const cl = clientBy(B.user.clientCode); if (cl) me.scope = me.id === 'clientadmin' ? `Own org · ${cl.name.split(' ')[0]}` : 'Own submissions'; } }
 
-  /* 3 · role switcher ("view the app as …") stays a Super Admin preview tool */
-  const roleMenu = ACT.roleMenu, setRole = ACT.setRole;
-  ACT.roleMenu = el => B.user.role === 'superadmin' ? roleMenu(el) : toast(`Signed in as <b>${esc(B.user.name)}</b> · ${esc(me ? me.name : B.user.role)}`, 'info');
-  ACT.setRole = el => { if (B.user.role === 'superadmin') setRole(el); };
+  /* 3 · role switcher ("view the app as …"): a preview for people who manage roles. The roles come from the database. */
+  const isAdmin = () => !!(B.access && B.access.actions.includes('roles.manage'));
+  ACT.roleMenu = el => (isAdmin()
+    ? menu(el, [{ h: 'View the app as… (preview)' }, ...B.access.roles.map(r => ({ l: esc(r.name), ic: r.client ? 'globe' : 'user', act: 'setRole', data: `data-v="${esc(r.id)}"`, on: S.viewRole ? S.viewRole.id === r.id : B.access.roleId === r.id }))])
+    : toast(`Signed in as <b>${esc(B.user.name)}</b> · ${esc(me ? me.name : B.user.role)}`, 'info'));
+  ACT.setRole = el => {
+    const r = isAdmin() && B.access.roles.find(x => x.id === el.dataset.v); if (!r) return;
+    S.viewRole = r.id === B.access.roleId ? null : r; S.role = r.base; closeAll(true); $('#root').innerHTML = '';
+    go(isClient() ? 'portal' : 'dashboard'); render(); toast(S.viewRole ? `Now viewing as <b>${esc(r.name)}</b>` : 'Back to your own role', 'info');
+  };
 
   /* 4 · account actions handled by React */
   ACT.sqSignOut = () => { closeAll(true); B.signOut(); };
@@ -41,13 +46,13 @@
         the person's account on the server; new accounts get a one-time temporary password. */
   const canManage = () => (B.access ? B.access.actions.includes('users.manage') : ['superadmin', 'manager'].includes(B.user.role));   // Roles & Permissions → Manage users and teams
   const userAudit = (act, obj) => AUDIT.unshift({ t: new Date().toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }).replace(',', ''), user: B.user.name, role: (ROLES.find(x => x.id === S.role) || {}).name || '', act, obj, ip: '—', sens: true });
-  /* staff roles: the system ones and every custom role (Roles & Permissions) */
-  const STAFF_ROLES_SYS = PERM_ROLES.slice(0, 7).concat(['QC Team Lead']);
-  const staffRoles = (cur = '') => [...new Set([...STAFF_ROLES_SYS, ...((B.access && B.access.roles) || []).filter(r => !r.client && !r.system).map(r => r.name), ...(cur ? [cur] : [])])];
-  const TEAM_NAMES = () => (typeof umTeams === 'function' ? umTeams().map(t => t.name) : ['Admin', 'Operations', 'Data Entry', 'CRT', 'Verification A', 'Verification B', 'QC']);
+  /* staff roles: from the database (Roles & Permissions) */
+  const staffRoles = (cur = '') => [...new Set([...((B.access && B.access.roles) || []).filter(r => !r.client).map(r => r.name), ...(cur ? [cur] : [])])];
+  /* team: pick one that exists or type a new name */
+  const teamInput = (id, v) => `<input class="input" id="${id}" list="sqTeams" maxlength="60" value="${esc(v || '')}" placeholder="Pick or type a team" autocomplete="off"><datalist id="sqTeams">${umTeams().map(t => `<option value="${esc(t.name)}"></option>`).join('')}</datalist>`;
   ACT.inviteUser = () => {
-    if (!canManage()) { toast('Only a Super Admin or Manager can add users', 'warn'); return; }
-    modal('Invite internal user', `<div class="form-grid">${field('Full name', inp({ id: 'sqIuName' }), { req: true })}${field('Work email', inp({ id: 'sqIuEmail', t: 'email' }), { req: true })}${field('Role', sel(staffRoles(), { id: 'sqIuRole', v: 'Executive' }))}${field('Team', sel(TEAM_NAMES(), { id: 'sqIuTeam', v: 'Verification A' }))}${field('Skill (for routing)', sel(['—', 'Address / Field', 'Employment', 'Education', 'ID / Court'], { id: 'sqIuSkill' }))}${field('Capacity limit', inp({ id: 'sqIuCap', t: 'number', v: '30' }))}</div><div class="u-mt-3">${sw('Require MFA at first login', true, 'sqIuMfa')}</div><p class="small" id="sqIuErr" role="alert" style="color:var(--bad);margin-top:10px"></p>`,
+    if (!canManage()) { toast('Your role can’t add users', 'warn'); return; }
+    modal('Invite internal user', `<div class="form-grid">${field('Full name', inp({ id: 'sqIuName' }), { req: true })}${field('Work email', inp({ id: 'sqIuEmail', t: 'email' }), { req: true })}${field('Role', sel(staffRoles(), { id: 'sqIuRole', ph: 'Choose a role' }), { req: true })}${field('Team', teamInput('sqIuTeam', ''))}${field('Skill (for routing)', sel(['—', 'Address / Field', 'Employment', 'Education', 'ID / Court'], { id: 'sqIuSkill' }))}${field('Capacity limit', inp({ id: 'sqIuCap', t: 'number', v: '30' }))}</div><div class="u-mt-3">${sw('Require MFA at first login', true, 'sqIuMfa')}</div><p class="small" id="sqIuErr" role="alert" style="color:var(--bad);margin-top:10px"></p>`,
       { sub: 'A sign-in account is created with a temporary password.', foot: '<button class="btn" data-act="closeAll">Cancel</button><button class="btn primary" data-act="sqIuSave">Add user</button>' });
   };
   ACT.sqIuSave = () => {
@@ -56,16 +61,17 @@
     if (!name) return bad('Enter the person’s full name.', '#sqIuName');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return bad('Enter a valid work email, like name@voltechhr.in.', '#sqIuEmail');
     if (USERS.some(u => (u.email || '').toLowerCase() === email)) return bad('Someone already uses this email.', '#sqIuEmail');
+    if (!$('#sqIuRole').value) return bad('Choose the role.', '#sqIuRole');
     const n = Math.max(0, ...USERS.map(u => +String(u.id).replace(/\D/g, '') || 0)) + 1;
     const skill = $('#sqIuSkill').value, role = $('#sqIuRole').value;
-    const u = { id: `U${String(n).padStart(2, '0')}`, name, role, team: $('#sqIuTeam').value, email, status: 'Active', last: 'Never', cap: Math.max(0, +$('#sqIuCap').value || 0), load: 0, mfa: $('#sqIuMfa').checked, ...(skill !== '—' ? { skill } : {}) };
+    const u = { id: `U${String(n).padStart(2, '0')}`, name, role, team: $('#sqIuTeam').value.trim(), email, status: 'Active', last: 'Never', cap: Math.max(0, +$('#sqIuCap').value || 0), load: 0, mfa: $('#sqIuMfa').checked, ...(skill !== '—' ? { skill } : {}) };
     USERS.push(u); userAudit('user.create', `${u.id} · ${name} · ${role}`);
     closeAll(); rerender(); toast(`${esc(name)} added · creating sign-in account…`); B.saveNow();
   };
   ACT.editUser = el => {
     const u = USERS.find(x => x.id === el.dataset.id); if (!u) return;
-    if (!canManage()) { toast('Only a Super Admin or Manager can change users', 'warn'); return; }
-    modal(`Edit · ${esc(u.name)}`, `<div class="form-grid">${field('Role', sel(staffRoles(u.role), { id: 'sqEuRole', v: u.role }))}${field(u.tmpTeam && u.tmpTeam.on ? 'Own team' : 'Team', sel([...new Set([...TEAM_NAMES(), u.tmpTeam && u.tmpTeam.on ? u.tmpTeam.home : u.team].filter(Boolean))], { id: 'sqEuTeam', v: u.tmpTeam && u.tmpTeam.on ? u.tmpTeam.home : u.team }), u.tmpTeam && u.tmpTeam.on ? { hint: `Now in ${esc(u.tmpTeam.team)} until ${fmtDs(new Date(u.tmpTeam.to + 'T00:00'))} (temporary). Their own team comes back after that.` } : {})}${field('Capacity', inp({ id: 'sqEuCap', t: 'number', v: u.cap }))}${field('Status', sel(['Active', 'On Leave', 'Disabled'], { id: 'sqEuStatus', v: /^Inactive/.test(u.status) ? 'Disabled' : u.status }))}</div><div class="callout u-mt-3">${ic('key-round')}<div>Disabled users cannot sign in. Changes are recorded in the audit log.</div></div>`,
+    if (!canManage()) { toast('Your role can’t change users', 'warn'); return; }
+    modal(`Edit · ${esc(u.name)}`, `<div class="form-grid">${field('Role', sel(staffRoles(u.role), { id: 'sqEuRole', v: u.role }))}${field(u.tmpTeam && u.tmpTeam.on ? 'Own team' : 'Team', teamInput('sqEuTeam', u.tmpTeam && u.tmpTeam.on ? u.tmpTeam.home : u.team), u.tmpTeam && u.tmpTeam.on ? { hint: `Now in ${esc(u.tmpTeam.team)} until ${fmtDs(new Date(u.tmpTeam.to + 'T00:00'))} (temporary). Their own team comes back after that.` } : {})}${field('Capacity', inp({ id: 'sqEuCap', t: 'number', v: u.cap }))}${field('Status', sel(['Active', 'On Leave', 'Disabled'], { id: 'sqEuStatus', v: /^Inactive/.test(u.status) ? 'Disabled' : u.status }))}</div><div class="callout u-mt-3">${ic('key-round')}<div>Disabled users cannot sign in. Changes are recorded in the audit log.</div></div>`,
       { sub: esc(u.email), foot: `<button class="btn ghost" data-act="sqResetPw" data-id="${u.id}" style="margin-right:auto">${ic('key-round', 'sm')}Reset password</button><button class="btn" data-act="closeAll">Cancel</button><button class="btn primary" data-act="sqEuSave" data-id="${u.id}">Save changes</button>` });
   };
   ACT.sqEuSave = el => {
