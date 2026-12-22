@@ -3,12 +3,18 @@ import { Router } from 'express';
 import { pool, tx } from '../db.js';
 import { KEYED, DOCS, kvScope } from '../collections.js';
 import { provisionStaffAccounts, publicUser, tempPassword, hashPassword } from '../auth.js';
+import { accessFor, can } from '../rbac.js';
+import { TEMP_FIELDS } from '../teamtemp.js';
 
 export const dataRouter = Router();
 
 /* who may change what: everything else is open to every signed-in user, as in the original app */
 const WRITE_RULES = { USERS: ['superadmin', 'manager'], PERMS: ['superadmin', 'manager'], PERM_ROLES: ['superadmin', 'manager'], PERM_PENDING: ['superadmin', 'manager'], ACCESS_REVIEW: ['superadmin', 'manager'], TEAMS: ['superadmin', 'manager'], INTEGRATIONS: ['superadmin', 'manager'] };
-const mayWrite = (role, col) => !WRITE_RULES[col] || WRITE_RULES[col].includes(role);
+/* lists that need a permission (Roles & Permissions) instead of a fixed role */
+const WRITE_ACTIONS = { USERS: 'users.manage', TEAMS: 'users.manage', PERMS: 'roles.manage', PERM_ROLES: 'roles.manage', PERM_PENDING: 'roles.manage', ACCESS_REVIEW: 'roles.manage' };
+const mayWriteBy = (role, acts, col) => (WRITE_ACTIONS[col] ? acts.has(WRITE_ACTIONS[col]) : !WRITE_RULES[col] || WRITE_RULES[col].includes(role));
+/* "Temporary team changes" only: an existing Users record whose other fields stay exactly as saved */
+const onlyTempFields = (was, now) => { if (!was || !now) return false; const a = { ...was }, b = { ...now }; TEMP_FIELDS.forEach(k => { delete a[k]; delete b[k]; }); return JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort()); };
 
 dataRouter.get('/bootstrap', async (req, res) => {
   const uid = req.user.id;
@@ -28,7 +34,7 @@ dataRouter.get('/bootstrap', async (req, res) => {
   const docs = Object.fromEntries(docRows.filter(r => DOCS.includes(r.name)).map(r => [r.name, JSON.parse(r.doc)]));
 
   res.set('Cache-Control', 'no-store');
-  res.json({ user: publicUser(req.user), seeded, kv, records, docs });
+  res.json({ user: publicUser(req.user), seeded, kv, records, docs, access: await accessFor(req.user) });
 });
 
 const str = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max;
@@ -46,6 +52,17 @@ dataRouter.post('/sync', async (req, res) => {
   for (const r of records) if (!KEYED[r?.c] || !str(String(r.k ?? ''), 60)) return res.status(400).json({ error: `Bad record ${r?.c}/${r?.k}` });
   for (const d of docs) if (!DOCS.includes(d?.c)) return res.status(400).json({ error: `Bad list ${d?.c}` });
 
+  const acts = new Set((req.access || (req.access = await accessFor(req.user))).actions);
+  const mayWrite = (r, col) => mayWriteBy(r, acts, col);
+  /* Users records changed by someone who may only make temporary team changes */
+  const tempOnly = new Set();
+  if (!acts.has('users.manage') && acts.has('teams.temp')) {
+    const keys = records.filter(r => r.c === 'USERS' && !r.del).map(r => String(r.k));
+    const [cur] = keys.length ? await pool.query('SELECT rec_key, doc FROM staff WHERE deleted = 0 AND rec_key IN (?)', [keys]) : [[]];
+    const saved = new Map(cur.map(x => [x.rec_key, JSON.parse(x.doc)]));
+    records.forEach(r => { if (r.c === 'USERS' && !r.del && onlyTempFields(saved.get(String(r.k)), r.d)) tempOnly.add(String(r.k)); });
+  }
+
   const provisioned = await tx(async conn => {
     for (const [k, v] of sets) {
       await conn.query('INSERT INTO kv_store (scope, k, v, updated_by) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE v = VALUES(v), updated_by = VALUES(updated_by)', [kvScope(k, uid), k, v, uid]);
@@ -54,14 +71,14 @@ dataRouter.post('/sync', async (req, res) => {
 
     const staffChanged = [];
     for (const r of records) {
-      if (!mayWrite(role, r.c)) { skipped.push(`${r.c}/${r.k}`); continue; }
+      if (!mayWrite(role, r.c) && !(r.c === 'USERS' && tempOnly.has(String(r.k)))) { skipped.push(`${r.c}/${r.k}`); continue; }
       const t = KEYED[r.c].table, k = String(r.k);
       if (r.del) {
         await conn.query(`INSERT INTO \`${t}\` (rec_key, pos, doc, deleted, updated_by) VALUES (?, 0, '{}', 1, ?) ON DUPLICATE KEY UPDATE deleted = 1, doc = '{}', updated_by = VALUES(updated_by)`, [k, uid]);
       } else {
         await conn.query(`INSERT INTO \`${t}\` (rec_key, pos, doc, deleted, updated_by) VALUES (?,?,?,0,?) ON DUPLICATE KEY UPDATE pos = VALUES(pos), doc = VALUES(doc), deleted = 0, updated_by = VALUES(updated_by)`,
           [k, Number.isFinite(r.p) ? r.p : 0, JSON.stringify(r.d ?? {}), uid]);
-        if (r.c === 'USERS') staffChanged.push(r.d);
+        if (r.c === 'USERS' && !tempOnly.has(String(r.k))) staffChanged.push(r.d);
       }
     }
     for (const d of docs) {
@@ -76,7 +93,7 @@ dataRouter.post('/sync', async (req, res) => {
 
 /* Users page → Edit → Reset password: a new temporary password the person must change at next sign-in */
 dataRouter.post('/accounts/reset-password', async (req, res) => {
-  if (!['superadmin', 'manager'].includes(req.user.role_id)) return res.status(403).json({ error: 'Only a Super Admin or Manager can reset passwords.' });
+  if (!(await can(req, 'users.manage'))) return res.status(403).json({ error: 'You don’t have permission to reset passwords.', code: 'forbidden', permission: 'users.manage' });
   const staffId = String(req.body?.staffId || '');
   const [[acc]] = await pool.query('SELECT id, email, name FROM app_users WHERE staff_id = ?', [staffId]);
   if (!acc) return res.status(404).json({ error: 'This person has no sign-in account yet. Save their record first.' });

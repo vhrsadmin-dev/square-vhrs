@@ -43,7 +43,7 @@ zohoRouter.get('/zoho/connect', async (req, res) => {
     const creds = await clientCreds(req.user.id);
     if (!creds || !redirectUri()) return res.status(400).json({ error: 'No Zoho API client is set up. Add your Client ID and Secret in Mailbox → Zoho Mail → Settings, or ask an administrator to add ZOHO_CLIENT_ID and ZOHO_CLIENT_SECRET to backend/.env.' });
     await pool.query("UPDATE zoho_mail_configs SET last_error = NULL WHERE user_id = ? AND mode = 'api'", [req.user.id]).catch(() => {});
-    const state = jwt.sign({ uid: req.user.id, back: String(req.query.back || '#inbox').slice(0, 60) }, config.jwtSecret, { expiresIn: '15m' });
+    const state = jwt.sign({ uid: req.user.id, back: String(req.query.back || 'inbox').replace(/^[#/]+/, '').slice(0, 60) }, config.jwtSecret, { expiresIn: '15m' });
     res.json({ url: authUrl(state, creds) });
   } catch (e) { fail(res, e); }
 });
@@ -54,8 +54,8 @@ zohoRouter.delete('/zoho/connect', async (req, res) => {
 
 zohoPublicRouter.get('/zoho/callback', async (req, res) => {
   let st; try { st = jwt.verify(String(req.query.state || ''), config.jwtSecret); } catch { return res.status(400).send('This Zoho sign-in link has expired. Go back to Square and try again.'); }
-  const hash = st.back && /^#[\w-]*$/.test(st.back) ? st.back : '#inbox';
-  const back = s => `${frontUrl(req)}/?zoho=${s}${hash}`;
+  const page = String(st.back || '').replace(/^[#/]+/, ''), path = /^[\w-]+$/.test(page) ? page : 'inbox';   // older links carried "#inbox"
+  const back = s => `${frontUrl(req)}/${path}?zoho=${s}`;
   if (req.query.error) return res.redirect(back('denied'));
   try {
     const creds = await clientCreds(st.uid);

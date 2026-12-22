@@ -2,20 +2,21 @@
 import { Router } from 'express';
 import { pool } from '../db.js';
 import { tempPassword, hashPassword } from '../auth.js';
+import { can } from '../rbac.js';
 
 export const accountsRouter = Router();
-const MGR = ['superadmin', 'manager'];
-const mgr = (req, res) => { if (MGR.includes(req.user.role_id)) return true; res.status(403).json({ error: 'Only a Super Admin or Manager can manage accounts.' }); return false; };
+/* Roles & Permissions → "Manage users and teams" */
+const mgr = async (req, res) => { if (await can(req, 'users.manage')) return true; res.status(403).json({ error: 'You don’t have permission to manage accounts.', code: 'forbidden', permission: 'users.manage' }); return false; };
 const okEmail = e => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e);
 
 accountsRouter.get('/accounts/client-users', async (req, res) => {
-  if (!mgr(req, res)) return;
+  if (!(await mgr(req, res))) return;
   const [rows] = await pool.query("SELECT id, email, name, role_id role, client_code client, active, last_login_at lastLogin, created_at created FROM app_users WHERE role_id IN ('clientadmin','clientuser') ORDER BY client_code, name");
   res.json({ rows: rows.map(r => ({ ...r, active: !!r.active })) });
 });
 
 accountsRouter.post('/accounts/client-users', async (req, res) => {
-  if (!mgr(req, res)) return;
+  if (!(await mgr(req, res))) return;
   const name = String(req.body?.name || '').trim(), email = String(req.body?.email || '').trim().toLowerCase();
   const role = req.body?.role === 'clientuser' ? 'clientuser' : 'clientadmin', client = String(req.body?.client || '').trim();
   if (!name) return res.status(400).json({ error: 'Enter the person’s name.', field: 'name' });
@@ -29,7 +30,7 @@ accountsRouter.post('/accounts/client-users', async (req, res) => {
 });
 
 accountsRouter.patch('/accounts/client-users/:id', async (req, res) => {
-  if (!mgr(req, res)) return;
+  if (!(await mgr(req, res))) return;
   const [[u]] = await pool.query("SELECT * FROM app_users WHERE id = ? AND role_id IN ('clientadmin','clientuser')", [req.params.id]);
   if (!u) return res.status(404).json({ error: 'Account not found' });
   const name = req.body?.name != null ? String(req.body.name).trim() || u.name : u.name;
@@ -40,7 +41,7 @@ accountsRouter.patch('/accounts/client-users/:id', async (req, res) => {
 });
 
 accountsRouter.post('/accounts/client-users/:id/reset-password', async (req, res) => {
-  if (!mgr(req, res)) return;
+  if (!(await mgr(req, res))) return;
   const [[u]] = await pool.query("SELECT id, name, email FROM app_users WHERE id = ? AND role_id IN ('clientadmin','clientuser')", [req.params.id]);
   if (!u) return res.status(404).json({ error: 'Account not found' });
   const pw = tempPassword();

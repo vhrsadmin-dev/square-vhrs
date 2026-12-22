@@ -40,7 +40,7 @@ async function notify(e, m, lv, kind, by) {
     '', `Client:    ${name}`, `Category:  ${e.category}`, `Severity:  ${e.severity}`, e.cand_id ? `Candidate: ${e.cand_name || e.cand_id}` : null, `Raised:    ${e.raised_at} UTC`,
     '', 'Details:', e.details, e.resolution ? `\nResolution:\n${e.resolution}` : null,
     '', 'Escalation path:', ...m.levels.map(l => `  L${l.level}: ${(l.contacts || []).map(c => `${c.name} (${c.role}${c.side === 'Client' ? ', client' : ''})`).join(', ')}${l.hours ? ` — ${l.hours} h` : ''}`),
-    appUrl() ? `\nOpen in Square: ${appUrl()}/#customers` : null, '', '— Square · BGV Verification, Voltech HR Services',
+    appUrl() ? `\nOpen in Square: ${appUrl()}/customers` : null, '', '— Square · BGV Verification, Voltech HR Services',
   ].filter(x => x !== null).join('\n');
   const to = kind === 'resolved' ? [...new Set([...levelEmails(m, lv), ...prev])] : levelEmails(m, lv);
   return sendMail({ to, cc: kind === 'resolved' ? m.cc : cc.join(', '), subject: subj, text: lines, context: `escalation:${e.id}`, by }).then(r => ({ ...r, to: to.join(', '), who: people.map(p => p.name).join(', ') }));
