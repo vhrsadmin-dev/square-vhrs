@@ -21,10 +21,4 @@ export const PERSONAL_KEYS = new Set([
 ]);
 export const kvScope = (key, userId) => (PERSONAL_KEYS.has(key) ? `u:${userId}` : 'global');
 
-/* staff role label (Users page) → app role id */
-export const ROLE_OF_STAFF = {
-  'Super Admin': 'superadmin', Manager: 'manager', 'Team Lead': 'teamlead', CRT: 'crt',
-  'Data Entry': 'dataentry', 'QC Team Lead': 'qc', QC: 'qc', Executive: 'executive',
-};
-export const ROLE_IDS = ['superadmin', 'manager', 'teamlead', 'crt', 'dataentry', 'qc', 'executive', 'clientadmin', 'clientuser'];
 export const staffActive = status => !/^(Inactive|Disabled)/i.test(String(status || 'Active'));

@@ -42,7 +42,7 @@ export async function provisionStaffAccounts(conn, staffDocs) {
   const made = [];
   for (const s of staffDocs) {
     const email = String(s.email || '').trim().toLowerCase();
-    const role = (await roleOfLabel(s.role, conn))?.base;   // system role, or the base of a custom role
+    const role = (await roleOfLabel(s.role, conn))?.base;   // the role's screen profile (rbac_roles)
     if (!email || !role) continue;
     const [[acc]] = await conn.query('SELECT id FROM app_users WHERE staff_id = ? OR email = ? LIMIT 1', [s.id, email]);
     if (acc) {

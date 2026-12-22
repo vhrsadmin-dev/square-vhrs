@@ -31,7 +31,10 @@ import { zohoRouter, zohoPublicRouter } from './routes/zoho.js';
 import { mailboxRouter } from './routes/mailbox.js';
 import { uploadLinksRouter, uploadPublicRouter, uploadPage, ensureUploadTables } from './routes/uploadlinks.js';
 import { startMailSync } from './mailsync.js';
-import { rbacRouter, ensureRbacTables } from './rbac.js';
+import { rbacRouter } from './rbac.js';
+import { clientsRouter } from './routes/clients.js';
+import { workflowRouter } from './routes/workflow.js';
+import { migrateAtStart, dbReady } from './migrations.js';
 import { startTempTeamTimer } from './teamtemp.js';
 
 const app = express();
@@ -71,6 +74,8 @@ app.use('/api', (req, res, next) => {
 app.get('/api/health', async (req, res) => {
   try { await pool.query('SELECT 1'); res.json({ ok: true, db: 'up' }); } catch (e) { res.status(503).json({ ok: false, db: 'down' }); }
 });
+/* tables are being created or changed (first start after an update), or MySQL is not reachable yet */
+app.use('/api', (req, res, next) => (dbReady ? next() : res.status(503).json({ error: 'Square is preparing its database, or can’t reach MySQL. Try again in a few seconds; if this stays, check that MySQL is running.', code: 'db_down' })));
 app.use('/api/auth', authRouter);
 app.use('/api', zohoPublicRouter);
 app.use('/api', uploadPublicRouter);                 // candidate upload links (no sign-in; the link's token is the key)
@@ -81,6 +86,8 @@ app.use('/api', requireAuth, documentsRouter);
 app.use('/api', requireAuth, mailRouter);
 app.use('/api', requireAuth, accountsRouter);
 app.use('/api', requireAuth, rbacRouter);              // roles and permissions (User Management → Roles & Permissions)
+app.use('/api', requireAuth, clientsRouter);           // Client Master
+app.use('/api', requireAuth, workflowRouter);          // Mail → CRT → Team Lead → Data Entry → Operations
 app.use('/api', requireAuth, escalationsRouter);
 app.use('/api', requireAuth, zohoRouter);
 app.use('/api', requireAuth, mailboxRouter);
@@ -103,14 +110,17 @@ if (dist && fs.existsSync(path.join(dist, 'index.html'))) {
 app.use((err, req, res, next) => {
   console.error(err);
   if (err.type === 'entity.too.large') return res.status(413).json({ error: 'That upload is too large to save.' });
+  if (err.code === 'ER_NET_PACKET_TOO_LARGE') return res.status(413).json({ error: 'MySQL refused this file or record because it is too large for its settings. Ask your administrator to set max_allowed_packet=64M in MySQL’s my.ini / my.cnf and restart MySQL.', code: 'packet' });
   /* MySQL stopped or unreachable (XAMPP not started, wrong password in .env …): say so instead of a vague error */
   if (/ECONNREFUSED|PROTOCOL_CONNECTION_LOST|ER_ACCESS_DENIED_ERROR|ER_BAD_DB_ERROR|ETIMEDOUT|ECONNRESET/.test(`${err.code || ''} ${err.message || ''}`))
     return res.status(503).json({ error: 'Square can’t reach its MySQL database. Start MySQL (XAMPP Control Panel → MySQL → Start), then try again.', code: 'db_down' });
   res.status(500).json({ error: 'Something went wrong on the server. Your last change may not be saved — try again.' });
 });
 
-ensureUploadTables().catch(e => console.warn('Upload link tables not ready yet:', e.message));
-startEscalationTimer();
-ensureRbacTables().then(() => startTempTeamTimer()).catch(e => console.warn('Access tables not ready yet:', e.message));
-startMailSync();
+migrateAtStart(() => {
+  ensureUploadTables().catch(e => console.warn('Upload link tables not ready yet:', e.message));
+  startEscalationTimer();
+  startTempTeamTimer();
+  startMailSync();
+});
 app.listen(config.port, () => console.log(`Square API listening on port ${config.port}${process.env.APP_URL ? ` · ${process.env.APP_URL}` : ''}${trust.count ? ` · trusting ${trust.count} certificates from this computer` : ''}${dist && fs.existsSync(dist) ? ` · serving frontend from ${dist}` : ''}${config.frontendOrigins.length ? ` · frontend at ${config.frontendOrigins.join(', ')}` : ''}`));
