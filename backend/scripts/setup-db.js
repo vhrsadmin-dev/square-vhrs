@@ -12,15 +12,11 @@
  * Reads the DB_* settings from .env. The MySQL user needs CREATE rights on the database.
  */
 import mysql from 'mysql2/promise';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { config } from '../src/config.js';
 import { hashPassword, tempPassword } from '../src/auth.js';
 import { KEYED } from '../src/collections.js';
-import { ensureRbacTables } from '../src/rbac.js';
+import { migrate } from '../src/migrations.js';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
 const reset = process.argv.includes('--reset');
 const { database, ...server } = config.db;
 if (!/^[A-Za-z0-9_]+$/.test(database)) throw new Error('DB_NAME may only contain letters, digits and _');
@@ -28,12 +24,12 @@ if (!/^[A-Za-z0-9_]+$/.test(database)) throw new Error('DB_NAME may only contain
 const conn = await mysql.createConnection({ ...server, multipleStatements: true, charset: 'utf8mb4' });
 await conn.query(`CREATE DATABASE IF NOT EXISTS \`${database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
 await conn.query(`USE \`${database}\``);
-await conn.query(fs.readFileSync(path.join(here, '../database/schema.sql'), 'utf8'));
-await ensureRbacTables(conn);
+await migrate(conn, m => console.log(m));
 console.log(`✓ tables ready in ${database}`);
 
 if (reset) {
-  for (const t of [...Object.values(KEYED).map(x => x.table), 'collection_docs', 'kv_store', 'app_users', 'rbac_user_access', 'rbac_roles', 'documents', 'escalation_events', 'escalations', 'escalation_matrix', 'mail_log', 'zoho_accounts', 'zoho_mail_edits', 'zoho_mail_attachments', 'zoho_mail_addrs', 'zoho_oauth_clients', 'zoho_mail_messages', 'zoho_mail_folders', 'zoho_mail_sync_runs', 'zoho_mail_configs', 'upload_link_files', 'upload_links']) await conn.query(`DELETE FROM \`${t}\``).catch(() => {});
+  for (const t of [...Object.values(KEYED).map(x => x.table), 'collection_docs', 'kv_store', 'app_users', 'rbac_user_access', 'rbac_roles', 'schema_migrations', 'wf_events', 'wf_documents', 'wf_candidates', 'wf_handover_files', 'wf_handovers', 'client_files', 'client_master', 'documents', 'escalation_events', 'escalations', 'escalation_matrix', 'mail_log', 'zoho_accounts', 'zoho_mail_edits', 'zoho_mail_attachments', 'zoho_mail_addrs', 'zoho_oauth_clients', 'zoho_mail_messages', 'zoho_mail_folders', 'zoho_mail_sync_runs', 'zoho_mail_configs', 'upload_link_files', 'upload_links']) await conn.query(`DELETE FROM \`${t}\``).catch(() => {});
+  await migrate(conn);          // the starting roles again
   console.log('✓ all data removed (--reset)');
 }
 
@@ -53,7 +49,8 @@ if (n) {
   /* a staff record too, so the person appears in User Management → Users */
   const [[{ m }]] = await conn.query("SELECT COALESCE(MAX(CAST(SUBSTRING(rec_key, 2) AS UNSIGNED)), 0) m FROM staff WHERE rec_key REGEXP '^U[0-9]+$'");
   const id = `U${String(m + 1).padStart(2, '0')}`;
-  const doc = { id, name, role: 'Super Admin', team: 'Admin', email, status: 'Active', last: 'Never', cap: 0, load: 0, mfa: false };
+  const [[role]] = await conn.query("SELECT name FROM rbac_roles WHERE base = 'superadmin' ORDER BY sort LIMIT 1");
+  const doc = { id, name, role: role.name, team: 'Admin', email, status: 'Active', last: 'Never', cap: 0, load: 0, mfa: false };
   await conn.query("INSERT INTO staff (rec_key, pos, doc, deleted) VALUES (?, 0, ?, 0) ON DUPLICATE KEY UPDATE doc = VALUES(doc), deleted = 0", [id, JSON.stringify(doc)]);
   await conn.query('INSERT INTO app_users (email, name, role_id, staff_id, password_hash, must_change_pw, active) VALUES (?,?,?,?,?,1,1) ON DUPLICATE KEY UPDATE role_id = VALUES(role_id), staff_id = VALUES(staff_id), active = 1',
     [email, name, 'superadmin', id, await hashPassword(pw)]);
