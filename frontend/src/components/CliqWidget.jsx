@@ -137,7 +137,7 @@ export default function CliqWidget({ user }) {
     finally { setBusy(false); }
   };
   const connect = async () => {
-    try { const { url } = await api(`/zoho/connect?back=${encodeURIComponent(window.location.hash || '#dashboard')}`); window.location.assign(url); }
+    try { const { url } = await api(`/zoho/connect?back=${encodeURIComponent(window.location.pathname.replace(/^\/+/, '') || 'dashboard')}`); window.location.assign(url); }
     catch (e) { window.toast?.(esc(e.message), 'bad'); }
   };
   const saveClient = async e => {
