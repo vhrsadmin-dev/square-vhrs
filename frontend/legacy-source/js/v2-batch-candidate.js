@@ -404,18 +404,28 @@ ACT.apNext = () => {
   if (!e.contact && !e.email && !e.first) { const d = apDupes(b, f, mob); Object.entries(d.block).forEach(([k, m]) => { if (!e[k]) e[k] = m; }); S.ap.warn = d.warn; }
   S.ap.e = e;
   if (Object.keys(e).length) { rerender(); const t = $('#apForm .field.bad input, #apForm .field.bad select, #apForm .fieldset.bad input'); if (t) { t.focus({ preventScroll: true }); t.scrollIntoView({ block: 'center', behavior: 'smooth' }); } toast(Object.keys(e).some(k => /Already a candidate|already used|Same name and date/.test(e[k])) ? 'Duplicate candidate — see the highlighted fields' : 'Check the highlighted fields', 'warn'); return; }
-  const go_ = why => {
-    const c = apCreate(b, f, mob, why ? { why, matches: S.ap.warn } : null);
+  const go_ = async why => {
+    let c; const dup = why ? { why, matches: S.ap.warn } : null;
+    if (typeof wfLive === 'function' && wfLive()) {
+      if (S.ap.busy) return; S.ap.busy = true;
+      try { c = await wfCreateInBatch(b, f, mob, why); apDupLog(c, dup); }
+      catch (err) { S.ap.busy = false; const x = err.body || {}, r = (x.rows || {})[0]; if (r) { S.ap.e = r; rerender(); }
+        if (x.warns && x.warns[0]) { S.ap.warn = x.warns[0].map(d => ({ c: CANDS.find(k => k.id === d.id) || { id: d.id, name: d.name, client: d.client }, rule: 'R4 Cross-client', score: 'Info', why: d.why })); apDupAsk(go_); return; }
+        toast(esc(err.message), 'warn'); return; }
+    } else c = apCreate(b, f, mob, dup);
     S.ap = { batch: b.id, f: {}, e: {} }; S.apForm = false; S.apOpen = c.id; baSave(); rerender(); scrollTo(0, 0);
     toast(`${esc(c.name)} added to ${b.id} · ${c.id}`);
   };
   if (!S.ap.warn.length || S.ap.dupOk === apDupSig(b, f)) { go_(S.ap.dupWhy || ''); return; }
+  apDupAsk(go_);
+};
+function apDupAsk(go_) {
   modal('Possible duplicate', `<div class="callout warn u-mb-3">${ic('copy')}<div>This looks like ${S.ap.warn.length === 1 ? 'an existing candidate' : `${S.ap.warn.length} existing candidates`}. Check before creating a new one.</div></div>
    <div class="nw-dups">${S.ap.warn.map(({ c, why, rule }) => `<div class="nw-dup">${av(c.name)}<div class="grow"><b>${esc(c.name)}</b><small>${c.id} · ${esc((clientBy(c.client) || {}).name || c.client)}${c.batchId ? ` · ${c.batchId}` : ''}</small><span class="nw-dup-w"><em>${esc(rule.split(' ')[0])}</em><em>${esc(why)}</em></span></div></div>`).join('')}</div>
    ${field('Reason to continue', ta({ id: 'apDupWhy', ph: 'e.g. Different person with a similar name — checked the father’s name' }), { req: true, hint: 'Recorded with the candidate and in Duplicate Cases' })}`,
     { sub: 'Duplicate check · mobile, email, employee code, name and date of birth', foot: `<button class="btn" data-act="closeAll">Go back</button><button class="btn primary" data-act="apDupGo">Not a duplicate · create</button>` });
   S.ap.dupThen = go_;
-};
+}
 ACT.apDupGo = () => {
   const w = (($('#apDupWhy') || {}).value || '').trim();
   if (w.length < 5) { const t = $('#apDupWhy'); if (t) { const fl = t.closest('.field'); fl && fl.classList.add('bad'); if (fl && !fl.querySelector('.err')) fl.insertAdjacentHTML('beforeend', '<span class="err">Give a reason (at least 5 characters)</span>'); t.focus(); } return; }
@@ -439,11 +449,15 @@ function apCreate(b, f, mob, dup) {
     deChecks: keys, deStatus: 'Entry Pending', docCol: {}, ...(dup ? { dupNote: dup.why } : {}) };
   CANDS.push(c); b.cands.push(c);
   baAudit('candidate.create', `${c.id} · ${name} · ${b.id}`, dup ? `Possible duplicate: ${dup.why}` : '');
+  apDupLog(c, dup, true);
+  return c;
+}
+function apDupLog(c, dup, noted) {
+  if (!noted) baAudit('candidate.create', `${c.id} · ${c.name} · ${c.batchId}`, dup ? `Possible duplicate: ${dup.why}` : '');
   if (dup) dup.matches.forEach(({ c: o, rule, score }) => {
     const n = Math.max(122, ...DUPES.map(x => +String(x.id).replace(/\D/g, '') || 0)) + 1, pick = x => ({ name: x.name, client: x.client, pan: x.pan || '—', dob: x.dob || '—', mobile: x.mobile || '—', id: x.id, father: x.father && x.father !== '—' ? x.father : '' });
     DUPES.unshift({ id: `D-${n}`, rule, score, action: `Created by ${baMe()} — ${dup.why}`, a: pick(o), b: pick(c) });
   });
-  return c;
 }
 
 /* ---------- candidate record (after Next): status + attached files ---------- */

@@ -58,10 +58,11 @@ const ncChip = s => `<span class="chip ${NC_TONE[s] ?? ''}">${esc(s)}</span>`;
 const ncMTag = (m, o = '') => `<span class="nw-mtag ${m} ${o}" title="${esc(NC_M[m].l)}">${ic(NC_M[m].ic, 'sm')}<span>${esc(NC_M[m].s)}</span></span>`;
 
 /* ---------- 1 · vendors: the Vendor Master, plus contact details for the assignment screen ---------- */
-[{ id: 'V-26', name: 'OnboardPro Field Services', type: 'Candidate onboarding & document collection', region: 'Pan-India', open: 12, tat: 3.1, quality: 96, rate: '₹250 / case', geo: false },
+/* sample vendors: only in the stand-alone HTML preview — the live app shows what is in MySQL */
+if (!window.SQ_BRIDGE) [{ id: 'V-26', name: 'OnboardPro Field Services', type: 'Candidate onboarding & document collection', region: 'Pan-India', open: 12, tat: 3.1, quality: 96, rate: '₹250 / case', geo: false },
  { id: 'V-27', name: 'DocuTrail Collection Partners', type: 'Document collection', region: 'South India', open: 7, tat: 2.6, quality: 93, rate: '₹220 / case', geo: false }].forEach(v => { if (!VENDORS.some(x => x.id === v.id)) VENDORS.push(v); });
-const NC_VC = { 'V-21': ['TAF', 'Ramya Sundar', 'ops@trueaddress.example', '+91 98400 11223'], 'V-22': ['SPV', 'Inspector (Retd.) K. Mohan', 'desk@southernpv.example', '+91 94440 22871'], 'V-23': ['ECN', 'Farhan Ali', 'verify@educonfirm.example', '+91 99620 45112'], 'V-24': ['MLP', 'Dr. Swathi Rao', 'lab@medlab.example', '+91 90031 88231'], 'V-25': ['NSV', 'Rohit Patil', 'cases@northstar.example', '+91 98201 66420'], 'V-26': ['OPF', 'Anjali Menon', 'assign@onboardpro.example', '+91 98450 31876'], 'V-27': ['DTC', 'Sathish Kumar', 'collect@docutrail.example', '+91 97910 22045'] };
-const ncVendor = id => { const v = VENDORS.find(x => x.id === id); if (!v) return null; const [code, spoc, email, phone] = NC_VC[v.id] || [v.id.replace('-', ''), '—', '—', '—']; return { ...v, code, spoc, email, phone }; };
+const NC_VC = window.SQ_BRIDGE ? {} : { 'V-21': ['TAF', 'Ramya Sundar', 'ops@trueaddress.example', '+91 98400 11223'], 'V-22': ['SPV', 'Inspector (Retd.) K. Mohan', 'desk@southernpv.example', '+91 94440 22871'], 'V-23': ['ECN', 'Farhan Ali', 'verify@educonfirm.example', '+91 99620 45112'], 'V-24': ['MLP', 'Dr. Swathi Rao', 'lab@medlab.example', '+91 90031 88231'], 'V-25': ['NSV', 'Rohit Patil', 'cases@northstar.example', '+91 98201 66420'], 'V-26': ['OPF', 'Anjali Menon', 'assign@onboardpro.example', '+91 98450 31876'], 'V-27': ['DTC', 'Sathish Kumar', 'collect@docutrail.example', '+91 97910 22045'] };
+const ncVendor = id => { const v = VENDORS.find(x => x.id === id); if (!v) return null; const [code, spoc, email, phone] = NC_VC[v.id] || [v.id.replace('-', ''), v.spoc || '—', v.email || '—', v.phone || '—']; return { ...v, code, spoc, email, phone }; };
 const ncVendors = () => VENDORS.map(v => ncVendor(v.id));
 
 /* ---------- 1 · intake store ---------- */
@@ -454,7 +455,7 @@ function ncStepMail() {
 function ncStepVendor() {
   const f = NCW.f, v = f.vid ? ncVendor(f.vid) : null, docs = ncVDocsNow(), all = ncUniq([...ncReqOfTpls(ncTplsNow()), ...NC_DOC_CATS.filter(x => x !== 'Other')]);
   return `${ncSec('Vendor assignment', 'Vendor details come from the Vendor Master.', `<div class="form-grid">
-    ${ncF('vid', 'Vendor name', ncPickB('vid', v ? `<span class="cst-sel-c"><span class="nw-vlogo">${ic('truck', 'sm')}</span><span><b>${esc(v.name)}</b><small>${esc(v.type)} · ${esc(v.region)}</small></span></span>` : '<span class="faint">Search the Vendor Master</span>', 'ncPickVendor'), { req: true, full: true })}
+    ${ncF('vid', 'Vendor name', ncPickB('vid', v ? `<span class="cst-sel-c"><span class="nw-vlogo">${ic('truck', 'sm')}</span><span><b>${esc(v.name)}</b><small>${esc(v.type)}</small></span></span>` : '<span class="faint">Search the Vendor Master</span>', 'ncPickVendor'), { req: true, full: true })}
     ${ncF('vcode', 'Vendor code', ncRo(v && v.code, 'Auto-filled'), { auto: !!v })}${ncF('vspoc', 'Vendor SPOC', ncRo(v && v.spoc, 'Auto-filled'), { auto: !!v })}
     ${ncF('vemail', 'Vendor email', ncRo(v && v.email, 'Auto-filled'), { auto: !!v })}${ncF('vphone', 'Vendor contact number', ncRo(v && v.phone, 'Auto-filled'), { auto: !!v })}
     ${ncF('vAssigned', 'Assigned date', ncIn('vAssigned', { t: 'date' }), { req: true })}${ncF('vDue', 'Submission due date', ncIn('vDue', { t: 'date', attr: `min="${ncYmd(new Date())}"` }), { req: true, hint: v ? `Average turnaround for this vendor: ${v.tat} days` : '' })}
@@ -564,7 +565,7 @@ ACT.ncPickPkg = el => cstPick(el, { title: 'BGV package', ph: 'Search packages�
   onChange: v => { const c = ncCu(), p = c.packages.find(x => x.id === v); NCW.f.pkg = v; NCW.f.tpls = p ? [...p.tpls] : []; NCW.f.reqDocs = null; NCW.f.vDocs = null; delete NCW.e.pkg; delete NCW.e.tpls; NCW.dirty = true; ncKeep(); ncPaint(); $('#ncf_pkg')?.focus(); } });
 ACT.ncPickTpls = el => { const c = ncCu(); if (!c) return; const items = NCW.f.pkg === 'chk' ? cstNcOpts(c).rates.map(r => ({ v: r.tpl, l: cstTplName(r.tpl), sub: cstAmt(r.amount) })) : cstTplItems(c.code);
   cstPick(el, { title: 'Verification checks', ph: 'Search checks…', multi: true, items, sel: new Set(NCW.f.tpls), emptyText: 'No active check forms', onChange: v => { NCW.f.tpls = [...new Set(v)]; NCW.f.reqDocs = null; NCW.f.vDocs = null; delete NCW.e.tpls; NCW.dirty = true; ncKeep(); ncPaint(); } }); };
-ACT.ncPickVendor = el => cstPick(el, { title: 'Vendor', ph: 'Search vendors…', items: ncVendors().map(v => ({ v: v.id, l: v.name, sub: `${v.code} · ${v.type} · ${v.region}` })), sel: NCW.f.vid, emptyText: 'No vendors in the Vendor Master',
+ACT.ncPickVendor = el => cstPick(el, { title: 'Vendor', ph: 'Search vendors…', items: ncVendors().map(v => ({ v: v.id, l: v.name, sub: `${v.code} · ${v.type}` })), sel: NCW.f.vid, emptyText: 'No vendors in the Vendor Master',
   onChange: v => { NCW.f.vid = v; delete NCW.e.vid; NCW.dirty = true; ncKeep(); ncPaint(); $('#ncf_vid')?.focus(); } });
 ACT.ncDocOpt = el => { const L = new Set(NCW.f.optDocs); el.dataset.v === 'Optional' ? L.add(el.dataset.k) : L.delete(el.dataset.k); NCW.f.optDocs = [...L]; NCW.dirty = true; ncKeep(); ncPaint(); };
 ACT.ncFcfg = el => { NCW.f.fcfg = { ...NCW.f.fcfg, [el.dataset.k]: el.dataset.v }; NCW.dirty = true; ncKeep(); ncPaint(); };

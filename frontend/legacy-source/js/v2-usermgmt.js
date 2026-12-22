@@ -1,13 +1,13 @@
-/* Master Setup → User Management: one menu entry, three sections, each with its own tabs.
-     Users                Internal users · Client users · Teams
-     Roles & Permissions  Roles · Permission matrix · Pending changes · Access review
+/* Master Setup → User Management: one menu entry, three sections.
+     Users                Internal staff
+     Roles & Permissions  Roles · Permission matrix
      Client Master        Clients · Assigned checks · Escalation matrix · Escalations
-   The Add button in the page heading follows the selected section and tab.
-   Old links (#roles, #customers) open the matching section (UM_ALIAS in index.html). */
+   Buttons on this page show their icon only; the name is the tooltip and is read by screen readers.
+   Old links (/roles, /customers) open the matching section (UM_ALIAS in index.html). */
 
 const UM_SECTIONS = [
-  ['people', 'Users', 'users', 'Internal staff, client portal users and teams.'],
-  ['access', 'Roles & Permissions', 'key-round', 'What each role can do. Permission changes need a second person’s approval.'],
+  ['people', 'Users', 'users', 'Internal staff and their sign-in accounts.'],
+  ['access', 'Roles & Permissions', 'key-round', 'What each role can open and do.'],
   ['clients', 'Client Master', 'building-2', 'Clients, the checks assigned to each, and who is informed when something goes wrong.'],
 ];
 const umSection = () => {
@@ -15,21 +15,25 @@ const umSection = () => {
   return S.tab.um;
 };
 
+/* icon-only buttons: every button with an icon loses its text; the text becomes title + aria-label */
+function umIcons(root) {
+  root.querySelectorAll('.btn').forEach(b => {
+    const svg = b.querySelector('svg'), t = b.textContent.replace(/\s+/g, ' ').trim(); if (!svg || !t || b.classList.contains('keep-text')) return;
+    const badge = b.querySelector('.tc-badge');
+    b.title = b.title || t; b.setAttribute('aria-label', b.getAttribute('aria-label') || t);
+    b.replaceChildren(...[svg, badge].filter(Boolean)); b.classList.add('icon', 'um-ib');
+  });
+}
 VIEWS.users = () => {
-  const sec = umSection(), meta = UM_SECTIONS.find(x => x[0] === sec);
-  const part = sec === 'clients' ? cmPart() : umUsersPart(sec);
-  const pend = PERM_PENDING.filter(p => p.st === 'Pending').length, openEsc = (typeof ESC !== 'undefined' && ESC.rows || []).filter(e => e.status === 'Open').length;
-  const badge = { people: USERS.length, access: pend || null, clients: openEsc || null };
+  const sec = umSection(), meta = UM_SECTIONS.find(x => x[0] === sec), part = sec === 'clients' ? cmPart() : umUsersPart(sec);
+  const openEsc = (typeof ESC !== 'undefined' && ESC.rows || []).filter(e => e.status === 'Open').length, badge = { people: USERS.length, access: null, clients: openEsc || null };
   const bar = `<div class="um-secs" role="tablist" aria-label="User Management sections">${UM_SECTIONS.map(([k, l, i]) =>
     `<button type="button" role="tab" aria-selected="${k === sec}" class="${k === sec ? 'on' : ''}" data-act="umSec" data-v="${k}">${ic(i, 'sm')}<span>${l}</span>${badge[k] != null ? `<em class="${k === 'clients' && openEsc ? 'bad' : ''}">${badge[k]}</em>` : ''}</button>`).join('')}</div>`;
-  return `${head('User Management', meta[3], part.add)}${bar}${part.html}`;
+  const t = document.createElement('template'); t.innerHTML = `${head('User Management', meta[3], part.add)}${bar}${part.html}`;
+  umIcons(t.content); return t.innerHTML;
 };
 NAV_DESC.users = '';   // the description follows the open section
 
-ACT.umSec = el => {
-  const v = el.dataset.v; if (v === S.tab.um) return;
-  S.tab.um = v;
-  if (v === 'access' && !UM_ACCESS.includes(S.tab.users)) S.tab.users = 'roles';
-  if (v === 'people' && !UM_PEOPLE.includes(S.tab.users)) S.tab.users = 'users';
-  rerender();
-};
+ACT.umSec = el => { if (el.dataset.v === S.tab.um) return; S.tab.um = el.dataset.v; rerender(); };
+/* parts painted later (table tools, lists loaded from the server) */
+new MutationObserver(() => { if (S.route === 'users') { const m = document.getElementById('main'); if (m) umIcons(m); } }).observe(document.body, { childList: true, subtree: true });

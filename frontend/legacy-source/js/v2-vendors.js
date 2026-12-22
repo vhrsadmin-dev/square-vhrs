@@ -6,7 +6,7 @@ const VASSIGN = [];
 const VA_OPEN = ['Assigned', 'Acknowledged', 'In Progress', 'Returned'];
 const VA_TONE = { Assigned: 'info', Acknowledged: 'teal', 'In Progress': 'accent', 'Report Submitted': 'warn', Accepted: 'ok', Returned: 'bad', Cancelled: '' };
 const VA_RESULTS = ['Verified – Clear', 'Verified – Discrepancy', 'Unable to Verify', 'Negative'];
-const VA_CATS = { 'Address / field': ['Address', 'Neighbourhood', 'Database'], 'Police verification': ['Criminal', 'Court', 'Police'], 'Education (remote)': ['Education'], 'Drug / medical': ['Drug', 'Medical', 'Health'] };
+const VA_CATS = { 'Address verification': ['Address', 'Neighbourhood', 'Database'], 'Education verification': ['Education'], 'Employment verification': ['Employment'], 'Identity verification': ['Identity'], 'Court / database checks': ['Court', 'Database', 'Criminal'], 'Drug / medical test': ['Drug', 'Medical', 'Health'], 'Address / field': ['Address', 'Neighbourhood', 'Database'], 'Police verification': ['Criminal', 'Court', 'Police'], 'Education (remote)': ['Education'], 'Drug / medical': ['Drug', 'Medical', 'Health'] };
 
 const vaNow = () => new Date().toISOString();
 const vaMe = () => (window.SQ_BRIDGE && SQ_BRIDGE.user.name) || (ROLES.find(r => r.id === S.role) || {}).person || 'Me';
@@ -35,7 +35,7 @@ ACT.vaAssign = el => {
     <div class="small"><b>${ks.length} ${ks.length === 1 ? 'check' : 'checks'}:</b> ${ks.map(k => `<span class="tag">${esc(k.label)}</span>`).join(' ')}</div>
     <div class="form-grid">${field('Vendor', sel(vs.map(v => [v.id, `${v.name} · ${v.type}${ks.some(k => vSuits(v, k)) ? ' (suits these checks)' : ''}`]), { id: 'vaVendor', v: v0 && v0.id }), { req: true })}
       ${field('Due date', inp({ id: 'vaDue', t: 'date', v: due }), { req: true })}
-      ${field('Cost per check (₹)', inp({ id: 'vaCost', t: 'number', v: v0 ? (String(v0.rate).match(/\d+/) || [''])[0] : '' }), { hint: 'Recorded with the assignment for vendor billing' })}
+      ${field('Cost per check (₹)', inp({ id: 'vaCost', t: 'number', v: v0 && v0.rate ? (String(v0.rate).match(/\d+/) || [''])[0] : '' }), { hint: 'Recorded with the assignment for vendor billing' })}
       ${field('Priority', sel(['Normal', 'Urgent'], { id: 'vaPri' }))}</div>
     ${field('Instructions for the vendor', ta({ id: 'vaInstr', v: 'Verify the details shown and send the report with evidence (photos / documents) before the due date.' }), { full: true })}
     <div>${sw('Email the vendor now', true, 'vaNotify')}</div>
@@ -150,41 +150,41 @@ ACT.vaReturn = el => { const a = vaFind(el.dataset.id);
 ACT.vaCancel = el => { const a = vaFind(el.dataset.id), c = CANDS.find(x => x.id === a.cand), k = c && c.checks.find(x => x.id === a.checkId);
   reasonDlg('Cancel vendor assignment', 'The check comes back to the team. The vendor is not paid for cancelled work unless agreed.', 'Cancel assignment', r => { a.status = 'Cancelled'; vaLog(a, 'Assignment cancelled', typeof r === 'string' ? r : ''); if (k) delete k.va; toast(`${a.id} cancelled`); vaReopen(a); }); };
 
-/* ---------- Vendor Master: add and edit vendors ---------- */
-{
-  const orig = VIEWS.vendors;
-  VIEWS.vendors = () => {
-    const html = orig(), i = html.indexOf('Agent mobile-web preview'), start = html.lastIndexOf('<div class="card', i);
-    const phone = i > 0 ? html.slice(start, html.lastIndexOf('</div>')) : '';
-    const rows = VENDORS.map(v => ({ ...v, ...vContact(v), active: VASSIGN.filter(a => a.vendorId === v.id && vaIsOpen(a)).length, done: VASSIGN.filter(a => a.vendorId === v.id && a.status === 'Accepted').length }));
-    return `${head('Vendor Master', 'External vendors who verify checks for us. Assign checks to them from a Verification team page.', btn('Add vendor', { c: 'primary', ic: 'plus', act: 'vmEdit' }))}
-    <div class="grid g-main"><div class="col u-gap-gap">
-    ${table('vendors', { key: 'id', rows, open: 'vmEdit', cols: [
-      { k: 'name', l: 'Vendor', r: v => `<b>${esc(v.name)}</b><div class="faint tiny">${esc(v.region || '')}</div>` }, { k: 'type', l: 'Service', r: v => tchip(v.type, 'info') },
-      { k: 'spoc', l: 'Contact', r: v => `<span class="small">${esc(v.spoc || '—')}</span><div class="faint tiny">${esc(v.email || '')}</div>` },
-      { k: 'active', l: 'With them now', cls: 'num' }, { k: 'tat', l: 'Avg TAT (days)', cls: 'num' },
-      { k: 'quality', l: 'Quality', r: v => `<div style="min-width:80px">${bar(v.quality, v.quality >= 95 ? 'ok' : v.quality >= 90 ? 'warn' : 'bad')}<span class="tiny faint">${v.quality}%</span></div>` },
-      { k: 'rate', l: 'Rate', r: v => `<span class="small">${esc(v.rate || '')}</span>` }, { k: 'status', l: 'Status', r: v => tchip(v.status || 'Active', v.status === 'Inactive' ? '' : 'ok') }] })}
-    ${card('Checks with vendors', VASSIGN.filter(vaIsOpen).length ? `<div class="list">${VASSIGN.filter(vaIsOpen).slice(0, 8).map(a => `<div class="li" data-act="vaOpen" data-id="${a.id}" style="cursor:pointer"><div class="meta"><b>${esc(a.checkLabel)} · ${esc(a.candName)}</b><small>${esc(a.vendorName)} · due ${vaDay(a.due)}</small></div>${tchip(vaOverdue(a) ? 'Overdue' : a.status, vaOverdue(a) ? 'bad' : VA_TONE[a.status])}</div>`).join('')}</div>` : `<div class="card-b">${empty('Nothing with vendors', 'Assigned checks appear here.', 'truck')}</div>`, { raw: true, act: btn('All', { c: 'xs', act: 'go', data: 'data-r="vendorwork"' }) })}
-    </div>${phone}</div>`;
-  };
-}
+/* ---------- Vendor Master: a plain list of vendors with their basic details ----------
+   Name, service, contact person, email, phone, status, notes. (December 2026: regions, geo-tagging, the field-agent preview,
+   rates and performance figures were removed — vendors are not tied to a location.) */
+VIEWS.vendors = () => {
+  const rows = VENDORS.map(v => ({ ...v, ...vContact(v), st: v.status === 'Inactive' ? 'Inactive' : 'Active' })), can = vmCan();
+  return `${head('Vendor Master', 'Vendors who verify checks for us, with their contact details.', `${VASSIGN.length ? btn('Checks with vendors', { ic: 'clipboard-check', act: 'go', data: 'data-r="vendorwork"' }) : ''}${can ? btn('Add vendor', { c: 'primary', ic: 'plus', act: 'vmEdit' }) : ''}`)}
+  ${rows.length ? table('vendors', { key: 'id', rows, open: 'vmEdit', sort: 'name', filters: [{ k: 'type', l: 'Service', opts: [...new Set(rows.map(v => v.type).filter(Boolean))].sort() }, { k: 'st', l: 'Status', opts: ['Active', 'Inactive'] }], cols: [
+    { k: 'name', l: 'Vendor', r: v => `<b>${esc(v.name)}</b>` }, { k: 'type', l: 'Service', r: v => esc(v.type || '—') }, { k: 'spoc', l: 'Contact person', r: v => esc(v.spoc || '—') },
+    { k: 'email', l: 'Email', r: v => esc(v.email || '—') }, { k: 'phone', l: 'Phone', r: v => `<span class="nowrap">${esc(v.phone || '—')}</span>` }, { k: 'st', l: 'Status', r: v => tchip(v.st, v.st === 'Active' ? 'ok' : '') },
+    { k: 'act', l: '', sort: false, r: v => (can ? btn('Edit', { c: 'xs', ic: 'pencil', act: 'vmEdit', data: `data-id="${v.id}"` }) : '') }] })
+    : card('', empty('No vendors yet', 'Add the vendors you send checks to.', 'truck', can ? btn('Add vendor', { c: 'primary', ic: 'plus', act: 'vmEdit' }) : ''))}`;
+};
+const vmCan = () => ['superadmin', 'manager', 'teamlead'].includes(S.role);
+const VM_TYPES = ['Address verification', 'Police verification', 'Education verification', 'Employment verification', 'Identity verification', 'Court / database checks', 'Drug / medical test', 'Other'];
 ACT.vmEdit = el => {
-  const v = el && el.dataset && el.dataset.id ? VENDORS.find(x => x.id === el.dataset.id) : null, ct = v ? vContact(v) : {};
-  const types = [...new Set([...VENDORS.map(x => x.type), 'Address / field', 'Police verification', 'Education (remote)', 'Employment', 'Drug / medical', 'Database / court', 'Identity'])];
-  modal(v ? `Edit vendor · ${esc(v.name)}` : 'Add vendor', `<div class="form-grid">${field('Vendor name', inp({ id: 'vmName', v: v ? v.name : '' }), { req: true })}${field('Service', sel(types, { id: 'vmType', v: v ? v.type : 'Address / field' }))}${field('Regions covered', inp({ id: 'vmReg', v: v ? v.region : '', ph: 'e.g. Tamil Nadu, Kerala' }))}${field('Rate', inp({ id: 'vmRate', v: v ? v.rate : '', ph: 'e.g. ₹400 / visit' }))}
-    ${field('Contact person', inp({ id: 'vmSpoc', v: ct.spoc || '' }), { req: true })}${field('Contact email', inp({ id: 'vmEmail', t: 'email', v: ct.email || '' }), { req: true })}${field('Contact phone', inp({ id: 'vmPhone', v: ct.phone || '' }))}${field('Average TAT (days)', inp({ id: 'vmTat', t: 'number', v: v ? v.tat : 5 }))}
-    ${field('Status', sel(['Active', 'Inactive'], { id: 'vmSt', v: v ? v.status || 'Active' : 'Active' }))}${field('Geo-tagged evidence', sel(['Required', 'Not needed'], { id: 'vmGeo', v: v && !v.geo ? 'Not needed' : 'Required' }))}</div><p class="small" id="vmErr" role="alert" style="color:var(--bad);margin-top:8px"></p>`,
+  if (!vmCan()) { toast('Your role can view vendors but not change them', 'info'); return; }
+  const v = el && el.dataset && el.dataset.id ? VENDORS.find(x => x.id === el.dataset.id) : null, ct = v ? vContact(v) : {}, types = [...new Set([...VM_TYPES, ...(v && v.type ? [v.type] : [])])];
+  modal(v ? `Edit vendor · ${esc(v.name)}` : 'Add vendor', `<div class="form-grid">${field('Vendor name', inp({ id: 'vmName', v: v ? v.name : '' }), { req: true })}${field('Service', sel(types, { id: 'vmType', v: v ? v.type : VM_TYPES[0] }))}
+    ${field('Contact person', inp({ id: 'vmSpoc', v: ct.spoc || '' }), { req: true })}${field('Phone', inp({ id: 'vmPhone', t: 'tel', v: ct.phone || '' }))}${field('Email', inp({ id: 'vmEmail', t: 'email', v: ct.email || '' }), { req: true, hint: 'Checks assigned to the vendor are emailed here' })}${field('Status', sel(['Active', 'Inactive'], { id: 'vmSt', v: v ? v.status || 'Active' : 'Active' }))}
+    ${field('Notes', ta({ id: 'vmNote', v: v ? v.notes || '' : '' }), { full: true })}</div>`,
     { foot: `<button class="btn" data-act="closeAll">Cancel</button>${btn(v ? 'Save changes' : 'Add vendor', { c: 'primary', act: 'vmSave', data: v ? `data-id="${v.id}"` : '' })}` });
 };
 ACT.vmSave = el => {
-  const name = $('#vmName').value.trim(), email = $('#vmEmail').value.trim(), spoc = $('#vmSpoc').value.trim(), err = $('#vmErr');
-  if (!name) { err.textContent = 'Enter the vendor name.'; return; }
-  if (!spoc) { err.textContent = 'Enter the contact person.'; return; }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) { err.textContent = 'Enter a valid contact email — assignments are emailed there.'; return; }
+  const g = id => $(id).value.trim(), name = g('#vmName'), email = g('#vmEmail'), spoc = g('#vmSpoc'), phone = g('#vmPhone'), m = $('.modal');
+  $$('.field.bad', m).forEach(f => { f.classList.remove('bad'); f.querySelector('.err')?.remove(); });
+  const bad = (id, t) => { cstErr($(id), t); $(id).focus(); };
+  if (!name) return bad('#vmName', 'Enter the vendor name');
+  if (VENDORS.some(x => x.id !== el.dataset.id && x.name.trim().toLowerCase() === name.toLowerCase())) return bad('#vmName', 'This vendor is already in the list');
+  if (!spoc) return bad('#vmSpoc', 'Enter the contact person');
+  if (phone && !/^[+\d][\d\s-]{7,16}$/.test(phone)) return bad('#vmPhone', 'Enter a valid phone number');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return bad('#vmEmail', 'Enter a valid email address');
   let v = el.dataset.id && VENDORS.find(x => x.id === el.dataset.id);
-  if (!v) { const n = Math.max(20, ...VENDORS.map(x => +String(x.id).replace(/\D/g, '') || 0)) + 1; v = { id: `V-${n}`, open: 0, quality: 100 }; VENDORS.push(v); }
-  Object.assign(v, { name, type: $('#vmType').value, region: $('#vmReg').value.trim(), rate: $('#vmRate').value.trim(), spoc, email, phone: $('#vmPhone').value.trim(), tat: +$('#vmTat').value || 5, status: $('#vmSt').value, geo: $('#vmGeo').value === 'Required' });
+  if (!v) { const n = Math.max(20, ...VENDORS.map(x => +String(x.id).replace(/\D/g, '') || 0)) + 1; v = { id: `V-${n}` }; VENDORS.push(v); }
+  Object.assign(v, { name, type: $('#vmType').value, spoc, email, phone, status: $('#vmSt').value, notes: g('#vmNote') });
+  ['region', 'geo', 'quality', 'open'].forEach(k => delete v[k]);       // location and performance fields of older records
   closeAll(); rerender(); toast(`${esc(name)} saved`); SQ_BRIDGE.saveNow();
 };
 

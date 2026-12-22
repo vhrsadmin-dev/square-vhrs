@@ -6,8 +6,8 @@
    Packages combine ACTIVE verification form templates (Master Setup → Form Templates) with an amount.
    BGV case creation (ACT.newCand) picks a client → package → templates + amount + report format, and
    stores a SNAPSHOT on the case, so later package edits never change existing cases or their agreed price.
-   Persistence: localStorage (prototype). Agreement files ≤ 1.5 MB are kept as data URLs; larger files
-   are kept for this browser session only.
+   Persistence: MySQL table client_master through /api/client-master (one row per client, agreements in client_files, up to 10 MB).
+   The stand-alone HTML preview uses browser storage.
    ===================================================================================================== */
 Object.assign(ICONS, {
   'handshake': '<path d="m11 17 2 2a1 1 0 1 0 3-3"/><path d="m14 14 2.5 2.5a1 1 0 1 0 3-3l-3.88-3.88a3 3 0 0 0-4.24 0l-.88.88a1 1 0 1 1-3-3l2.81-2.81a5.79 5.79 0 0 1 7.06-.87l.47.28a2 2 0 0 0 1.42.25L21 4"/><path d="m21 3 1 11h-2"/><path d="M3 3 2 14l6.5 6.5a1 1 0 1 0 3-3"/><path d="M3 4h8"/>',
@@ -34,10 +34,47 @@ const cstWho = () => (typeof ftWho === 'function' ? ftWho() : 'Arun Prakash');
 const cstUid = p => p + '_' + Math.random().toString(36).slice(2, 9);
 function cstStore() {
   if (CST) return CST;
-  try { const j = JSON.parse(localStorage.getItem(CST_KEY) || 'null'); if (j && Array.isArray(j.list)) { CST = j; CST.list.forEach(cstSyncPrimary); return CST; } } catch (_) { }
-  CST = cstSeed(); cstSave(); return CST;
+  try { const j = JSON.parse(localStorage.getItem(CST_KEY) || 'null'); if (j && Array.isArray(j.list)) { CST = j; CST.list.forEach(cstSyncPrimary); cstSnap(); return CST; } } catch (_) { }
+  CST = cstLive() ? { v: 1, seq: 0, cseq: 2600, list: [] } : cstSeed(); cstSave(); return CST;
 }
-function cstSave() { try { localStorage.setItem(CST_KEY, JSON.stringify(CST)); return true; } catch (_) { toast('Could not save — this browser’s storage is full.', 'bad'); return false; } }
+/* ---------- saving (live app) ----------
+   Every client is one row in MySQL (client_master); the server also writes the short record every other screen uses (table clients,
+   the CLIENTS list). Only the clients that changed are sent. Without a server (stand-alone HTML preview) browser storage is used. */
+const cstLive = () => !!(window.SQ_BRIDGE && SQ_BRIDGE.user);
+const CST_SENT = new Map(), CST_BUSY = new Map(), CST_UP = new Set();      // id → what the server has · id → running save · uploaded agreement files
+const cstSnap = () => { if (cstLive() && CST) CST.list.forEach(c => { if (!CST_SENT.has(c.id)) CST_SENT.set(c.id, JSON.stringify(c)); }); };
+async function cstPut(c, isNew) {
+  const r = await SQ_BRIDGE.api(`/client-master/${isNew ? 'new' : encodeURIComponent(c.id)}`, { method: 'PUT', body: { client: c } });
+  c.id = r.client.id; c.rev = r.client.rev;
+  if (r.oldCode && r.oldCode !== c.code) { const i = CLIENTS.findIndex(x => x.code === r.oldCode); if (i >= 0) CLIENTS.splice(i, 1); if (CLIENT_CHECKS[r.oldCode]) { CLIENT_CHECKS[c.code] = CLIENT_CHECKS[r.oldCode]; delete CLIENT_CHECKS[r.oldCode]; } }
+  if (SQ_BRIDGE.merge) SQ_BRIDGE.merge('CLIENTS', [r.record]);              // the new client is in every list and picker at once
+  CST_SENT.set(c.id, JSON.stringify(c));
+  const a = c.agreement, m = a && CST_MEM[a.key];
+  if (m && !CST_UP.has(a.key)) {
+    const data = await new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(f.result); f.onerror = () => no(new Error('Could not read the agreement file')); f.readAsDataURL(m.file); });
+    try { await SQ_BRIDGE.api(`/client-master/${encodeURIComponent(c.id)}/agreement`, { method: 'PUT', body: { key: a.key, name: a.name, data } }); CST_UP.add(a.key); } catch (e) { toast(`${esc(c.name)} is saved, but the agreement was not uploaded: ${esc(e.message)}`, 'bad'); }
+  }
+  return c;
+}
+/* changes made outside the client form (status, packages, price approvals, cases): sent one after another per client */
+function cstPushChanged() {
+  CST.list.forEach(c => {
+    if (CST_SENT.get(c.id) === JSON.stringify(c)) return;
+    const p = (CST_BUSY.get(c.id) || Promise.resolve()).then(async () => {
+      if (CST_SENT.get(c.id) === JSON.stringify(c)) return;
+      try { await cstPut(c, false); } catch (e) {
+        const old = CST_SENT.get(c.id); if (old) { Object.keys(c).forEach(k => delete c[k]); Object.assign(c, JSON.parse(old)); }
+        toast(`Not saved: ${esc(e.message)}`, 'bad'); if (['users', 'customer'].includes(S.route)) rerender();
+      }
+    });
+    CST_BUSY.set(c.id, p);
+  });
+}
+function cstSave() {
+  if (cstLive()) { cstPushChanged(); return true; }
+  return cstSaveLocal();
+}
+function cstSaveLocal() { try { localStorage.setItem(CST_KEY, JSON.stringify(CST)); return true; } catch (_) { toast('Could not save — this browser’s storage is full.', 'bad'); return false; } }
 const cstAll = () => cstStore().list;
 /* contacts[]: any number, exactly one SPOC (stored as primary). contact / phone / email mirror the SPOC.
    Every contact has a designation; c.ispoc is our internal SPOC (a user id from USERS). */
@@ -669,8 +706,8 @@ ACT.cstSave = el => {
   const bad = cstValidate();
   if (bad) { bad.scrollIntoView({ block: 'center', behavior: 'smooth' }); setTimeout(() => bad.focus?.({ preventScroll: true }), 250); const n = $$('#cstForm .field.bad').length; if (n) toast(`Fix ${n} highlighted field${n > 1 ? 's' : ''} to continue`, 'warn'); return; }
   $$('[data-act=cstSave]').forEach(b => { b.setAttribute('aria-busy', 'true'); b.disabled = true; });
-  setTimeout(() => {
-    const D = cstDraft(), now = cstNow();
+  setTimeout(async () => {
+    const D = cstDraft(), now = cstNow(); let undo = () => {};
     try {
       let c = D.forId ? cstBy(D.forId) : null; const isNew = !c;
       const bill = D.billing, hasPk = bill !== 'check', hasChk = bill !== 'package';
@@ -682,11 +719,12 @@ ACT.cstSave = el => {
       const cts = D.contacts.map(x => ({ id: x.id, name: x.name.trim(), designation: (x.designation || '').trim(), phone: x.phone.trim(), email: x.email.trim(), primary: !!x.primary, approver: !!x.approver }));
       if (isNew) { c = { id: cstNextId(), status: 'Active', created: now, by: cstWho(), log: [], cases: [], packages: [], contacts: [] }; cstStore().list.unshift(c); }
       const before = isNew ? null : JSON.parse(JSON.stringify(c));
+      undo = () => { if (isNew) { const L = cstStore().list, i = L.indexOf(c); if (i >= 0) L.splice(i, 1); } else { Object.keys(c).forEach(k => delete c[k]); Object.assign(c, before); } };
       Object.assign(c, { logo: D.logo || '', name: D.name.trim(), code: D.code, address: D.address.trim(), contacts: cts, ispoc: D.ispoc, report: D.report, billing: bill, pkgOn: hasPk, packages: pk, rates });
       cstSyncPrimary(c);
       cstAgrCommit(c, D.agreement);
       if (isNew) cstLog(c, 'Client created', `${c.code} · ${cts.length} contact${cts.length === 1 ? '' : 's'} · ${CST_BILL[bill]}${hasPk ? ` · ${cstPl(pk.length, 'package')}` : ''}${hasChk ? ` · ${cstPl(rates.length, 'check rate')}` : ''}`);
-      if (isNew && cts.some(x => x.approver)) cstLog(c, 'Approvers set', cts.filter(x => x.approver).map(x => x.name).join(', '));
+      if (isNew) { if (cts.some(x => x.approver)) cstLog(c, 'Approvers set', cts.filter(x => x.approver).map(x => x.name).join(', ')); }
       else {
         const L = { name: 'Name', code: 'Short code', address: 'Address' }, ch = Object.keys(L).filter(k => before[k] !== c[k]).map(k => L[k]);
         if (before.report !== c.report) ch.push('Report format');
@@ -712,13 +750,17 @@ ACT.cstSave = el => {
         if ((before.agreement?.key || null) !== (c.agreement?.key || null)) cstLog(c, c.agreement ? (before.agreement ? 'Agreement replaced' : 'Agreement uploaded') : 'Agreement removed', c.agreement ? c.agreement.name : before.agreement?.name || '');
       }
       reqs.forEach(([n, x]) => cstLog(c, 'Price approval requested', `${n} · ${cstAmt(x.amount)} (client price ${cstAmt(String(x.appr.floor))}) · ${x.appr.reason}`));
-      if (!cstSave()) throw new Error('save');
+      if (cstLive()) await cstPut(c, isNew); else if (!cstSave()) throw new Error('save');
+      /* a new client starts with the check forms of the packages / checks it is billed for (Assigned checks can change them) */
+      let nCk = 0; if (isNew && !(CLIENT_CHECKS[c.code] || []).length) { const codes = new Set([...rates.map(r => r.tpl), ...pk.flatMap(p => p.tpls)].flatMap(id => (cstTpl(id) || {}).services || [])); const ks = BVS_CHECKS.map(x => x[0]).filter(k => [...codes].some(cd => PKG_BVS[cd] === k)); if (ks.length) { CLIENT_CHECKS[c.code] = ks; nCk = ks.length; if (cstLive()) SQ_BRIDGE.saveNow(); } }
       cstFormClose(); rerender();
       if (reqs.length) setTimeout(() => toast(`${cstPl(reqs.length, 'price')} sent for Head Admin approval — not available for new cases until approved`, 'info'), 300);
       cstBellSync();
-      toast(isNew ? `${esc(c.name)} created · ${CST_BILL[bill]} billing · <a href="#" data-act="cstOpen" data-id="${c.id}">View client</a>` : `${esc(c.name)} saved`);
+      toast(isNew ? `${esc(c.name)} created · ${CST_BILL[bill]} billing${nCk ? ` · ${nCk} ${nCk === 1 ? 'check' : 'checks'} assigned` : ' · assign its checks next'} · <a href="#" data-act="cstOpen" data-id="${c.id}">View client</a>` : `${esc(c.name)} saved`);
     } catch (err) {
-      console.error(err); toast('Couldn’t save the client — please try again', 'bad');
+      console.error(err); undo();
+      toast(err.status ? esc(err.message) : 'Couldn’t save the client — please try again', 'bad');
+      const f = err.body && err.body.field; if (f === 'code' || f === 'name') { const i = $(`#cf_${f}`); if (i) { cstErr(i, err.message); i.scrollIntoView({ block: 'center' }); i.focus({ preventScroll: true }); } }
       $$('[data-act=cstSave]').forEach(b => { b.removeAttribute('aria-busy'); b.disabled = false; });
     }
   }, 450);
@@ -781,7 +823,7 @@ document.addEventListener('dragleave', e => { const z = e.target.closest?.('[dat
 document.addEventListener('drop', e => { const z = e.target.closest?.('[data-cstlogo]'); if (!z) return; e.preventDefault(); z.classList.remove('over'); cstLogoTake(e.dataTransfer.files && e.dataTransfer.files[0]); });
 document.addEventListener('keydown', e => { const z = e.target.closest?.('[data-cstlogo]'); if (z && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); z.querySelector('input[type=file]')?.click(); } });
 function cstAgrData(key) { try { return (JSON.parse(localStorage.getItem(CST_FILES) || '{}'))[key] || null; } catch (_) { return null; } }
-function cstAgrUrl(a) { if (!a) return null; if (CST_MEM[a.key]) return CST_MEM[a.key].url; return cstAgrData(a.key); }
+function cstAgrUrl(a) { if (!a) return null; if (CST_MEM[a.key]) return CST_MEM[a.key].url; return cstLive() ? (a.sample ? null : SQ_BRIDGE.apiUrl(`/client-master/agreement/${encodeURIComponent(a.key)}`)) : cstAgrData(a.key); }
 /* which agreement object is being worked on: the form draft, or the open client (details → Agreement tab) */
 const cstAgrCtx = mode => mode === 'form' ? { get: () => cstDraft().agreement, set: a => { cstDraft().agreement = a; cstDraft().dirty = true; } } : { get: () => cstBy(S.custId)?.agreement || null, set: a => { const c = cstBy(S.custId); const prev = c.agreement; cstAgrCommit(c, a); cstLog(c, a ? (prev ? 'Agreement replaced' : 'Agreement uploaded') : 'Agreement removed', a ? a.name : prev?.name || ''); cstSave(); if (S.route === 'customer') rerender(); } };
 function cstAgrTake(file, mode) {
@@ -799,6 +841,7 @@ function cstAgrTake(file, mode) {
 /* persist the file content (small files) when the client is saved; drop data that is no longer referenced */
 function cstAgrCommit(c, a) {
   const prev = c.agreement; c.agreement = a ? { ...a } : null;
+  if (cstLive()) return;                                      // the file goes to the server with the client (cstPut)
   let store = {}; try { store = JSON.parse(localStorage.getItem(CST_FILES) || '{}'); } catch (_) { }
   if (prev && (!a || prev.key !== a.key)) delete store[prev.key];
   const mem = a && CST_MEM[a.key];

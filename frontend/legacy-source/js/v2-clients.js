@@ -22,7 +22,7 @@ const cmPart = () => {
   const t = ['clients', 'checks', 'matrix', 'esc'].includes(S.tab.cm) ? S.tab.cm : 'clients';
   S.tab.cm = t;
   const [al, ai, aa] = CM_ADD[t];
-  const add = (t === 'clients' || cmCanEsc()) ? btn(al, { c: 'primary', ic: ai, act: aa }) : '';
+  const add = (t === 'clients' ? (typeof rbacAct !== 'function' || rbacAct('clients.manage')) : cmCanEsc()) ? btn(al, { c: 'primary', ic: ai, act: aa }) : '';
   if (EM.rows === null) emLoad(); if (ESC.rows === null) escLoad();
   const open = (ESC.rows || []).filter(e => e.status === 'Open').length;
   const items = [['clients', 'Clients', cmClients().length], ['checks', 'Assigned checks'], ['matrix', 'Escalation matrix', EM.rows ? EM.rows.length : null], ['esc', 'Escalations', open || null]];
@@ -53,6 +53,7 @@ const cmChecksTab = () => {
       { k: 'act', l: '', sort: false, r: r => btn('Edit', { c: 'xs', ic: 'pencil', act: 'cmAssign', data: `data-id="${r.code}"` }) }] });
 };
 ACT.cmAssign = el => {
+  if (!cmClients().length) { toast('Add a client first', 'info'); S.tab.cm = 'clients'; rerender(); return; }
   const code = (el && el.dataset && el.dataset.id) || S.cmPick || cmClients()[0].code, cl = clientBy(code), keys = new Set(CLIENT_CHECKS[code] || []);
   const g = groupBy(BVS_CHECKS.map(x => x[0]), deCatOf);
   modal('Assign checks', `${field('Client', sel(cmClients().map(c => [c.code, c.name]), { id: 'cmaCl', v: code, attr: 'data-change="cmAssignPick"' }))}
