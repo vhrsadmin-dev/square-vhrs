@@ -4,7 +4,8 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { pool } from './db.js';
 import { config } from './config.js';
-import { ROLE_OF_STAFF, staffActive } from './collections.js';
+import { staffActive } from './collections.js';
+import { roleOfLabel } from './rbac.js';
 
 const COOKIE = 'sq_session';
 const MAX_FAILS = 5, LOCK_MIN = 15;
@@ -41,7 +42,7 @@ export async function provisionStaffAccounts(conn, staffDocs) {
   const made = [];
   for (const s of staffDocs) {
     const email = String(s.email || '').trim().toLowerCase();
-    const role = ROLE_OF_STAFF[s.role];
+    const role = (await roleOfLabel(s.role, conn))?.base;   // system role, or the base of a custom role
     if (!email || !role) continue;
     const [[acc]] = await conn.query('SELECT id FROM app_users WHERE staff_id = ? OR email = ? LIMIT 1', [s.id, email]);
     if (acc) {

@@ -16,7 +16,7 @@ export const config = {
     host: env.DB_HOST || '127.0.0.1',
     port: Number(env.DB_PORT || 3306),
     user: env.DB_USER || 'root',
-    password: env.DB_PASSWORD || 'Te@mEr9!',
+    password: env.DB_PASSWORD || '',
     database: env.DB_NAME || 'square_bgv',
     // MySQL 8 password auth: use TLS for a remote server (DB_SSL=true); on the same machine the key exchange is safe
     ...(env.DB_SSL === 'true' ? { ssl: { rejectUnauthorized: env.DB_SSL_VERIFY !== 'false' } } : {}),
@@ -26,7 +26,6 @@ export const config = {
   sessionHours: Number(env.SESSION_HOURS || 12),
   cookieSecure: env.COOKIE_SECURE ? env.COOKIE_SECURE === 'true' : prod,
   bodyLimit: env.BODY_LIMIT || '60mb',
-  seedPassword: env.SEED_PASSWORD || 'Square@2026',
   // where the frontend runs, when it is on another address than this API (comma-separated)
   frontendOrigins: (env.FRONTEND_ORIGIN || '').split(',').map(s => s.trim().replace(/\/$/, '')).filter(Boolean),
   // 'lax' when frontend and API share a site; 'none' (needs HTTPS) for different sites

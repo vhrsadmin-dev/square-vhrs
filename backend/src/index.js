@@ -31,6 +31,8 @@ import { zohoRouter, zohoPublicRouter } from './routes/zoho.js';
 import { mailboxRouter } from './routes/mailbox.js';
 import { uploadLinksRouter, uploadPublicRouter, uploadPage, ensureUploadTables } from './routes/uploadlinks.js';
 import { startMailSync } from './mailsync.js';
+import { rbacRouter, ensureRbacTables } from './rbac.js';
+import { startTempTeamTimer } from './teamtemp.js';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -78,6 +80,7 @@ app.use('/api', requireAuth, apiRouter);
 app.use('/api', requireAuth, documentsRouter);
 app.use('/api', requireAuth, mailRouter);
 app.use('/api', requireAuth, accountsRouter);
+app.use('/api', requireAuth, rbacRouter);              // roles and permissions (User Management → Roles & Permissions)
 app.use('/api', requireAuth, escalationsRouter);
 app.use('/api', requireAuth, zohoRouter);
 app.use('/api', requireAuth, mailboxRouter);
@@ -88,7 +91,13 @@ app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 const dist = config.frontendDist ? path.resolve(config.frontendDist) : '';
 if (dist && fs.existsSync(path.join(dist, 'index.html'))) {
   app.use(express.static(dist, { index: false, maxAge: '1h', setHeaders: (res, p) => { if (p.endsWith('index.html') || p.endsWith('manifest.json')) res.setHeader('Cache-Control', 'no-cache'); } }));
-  app.get('/{*splat}', (req, res) => res.sendFile(path.join(dist, 'index.html')));
+  /* page addresses (/dashboard, /users, /settings, /mailview?mail=…) → index.html; React Router shows the page.
+     A missing file (a name with an extension, e.g. /legacy/js/x.js) gets a real 404, not the page. */
+  app.get('/{*splat}', (req, res) => {
+    if (/\.[a-z0-9]{1,8}$/i.test(req.path)) return res.status(404).type('text').send(`Not found: ${req.path}`);
+    res.setHeader('Cache-Control', 'no-cache');
+    res.sendFile(path.join(dist, 'index.html'));
+  });
 }
 
 app.use((err, req, res, next) => {
@@ -102,5 +111,6 @@ app.use((err, req, res, next) => {
 
 ensureUploadTables().catch(e => console.warn('Upload link tables not ready yet:', e.message));
 startEscalationTimer();
+ensureRbacTables().then(() => startTempTeamTimer()).catch(e => console.warn('Access tables not ready yet:', e.message));
 startMailSync();
-app.listen(config.port, () => console.log(`Square API on http://localhost:${config.port}${trust.count ? ` · trusting ${trust.count} certificates from this computer` : ''}${dist && fs.existsSync(dist) ? ` · serving frontend from ${dist}` : ''}${config.frontendOrigins.length ? ` · frontend at ${config.frontendOrigins.join(', ')}` : ''}`));
+app.listen(config.port, () => console.log(`Square API listening on port ${config.port}${process.env.APP_URL ? ` · ${process.env.APP_URL}` : ''}${trust.count ? ` · trusting ${trust.count} certificates from this computer` : ''}${dist && fs.existsSync(dist) ? ` · serving frontend from ${dist}` : ''}${config.frontendOrigins.length ? ` · frontend at ${config.frontendOrigins.join(', ')}` : ''}`));
