@@ -39,6 +39,8 @@ fs.mkdirSync(PUB, { recursive: true });
 rm(path.join(PUB, 'css')); rm(path.join(PUB, 'Asset')); rm(path.join(PUB, 'legacy'));
 copyDir(path.join(SRC, 'css'), path.join(PUB, 'css'));
 copyDir(path.join(SRC, 'Asset'), path.join(PUB, 'Asset'));
+/* Apache: page addresses (/dashboard …) → index.html. Copied so the built site (dist/) carries it. */
+{ const ht = path.join(ROOT, 'deploy', '.htaccess'); if (fs.existsSync(ht)) fs.copyFileSync(ht, path.join(PUB, '.htaccess')); }
 fs.mkdirSync(OUT_JS, { recursive: true });
 
 /* ---------- 2 · scripts, in the order index.html loads them ---------- */

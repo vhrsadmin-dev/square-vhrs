@@ -39,13 +39,15 @@
   /* 5 · User Management: invite and edit now change real records and sign-in accounts
         (the HTML version only showed a confirmation). Saving a staff record creates or updates
         the person's account on the server; new accounts get a one-time temporary password. */
-  const canManage = () => ['superadmin', 'manager'].includes(B.user.role);
+  const canManage = () => (B.access ? B.access.actions.includes('users.manage') : ['superadmin', 'manager'].includes(B.user.role));   // Roles & Permissions → Manage users and teams
   const userAudit = (act, obj) => AUDIT.unshift({ t: new Date().toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }).replace(',', ''), user: B.user.name, role: (ROLES.find(x => x.id === S.role) || {}).name || '', act, obj, ip: '—', sens: true });
-  const STAFF_ROLES = PERM_ROLES.slice(0, 7).concat(['QC Team Lead']);
+  /* staff roles: the system ones and every custom role (Roles & Permissions) */
+  const STAFF_ROLES_SYS = PERM_ROLES.slice(0, 7).concat(['QC Team Lead']);
+  const staffRoles = (cur = '') => [...new Set([...STAFF_ROLES_SYS, ...((B.access && B.access.roles) || []).filter(r => !r.client && !r.system).map(r => r.name), ...(cur ? [cur] : [])])];
   const TEAM_NAMES = () => (typeof umTeams === 'function' ? umTeams().map(t => t.name) : ['Admin', 'Operations', 'Data Entry', 'CRT', 'Verification A', 'Verification B', 'QC']);
   ACT.inviteUser = () => {
     if (!canManage()) { toast('Only a Super Admin or Manager can add users', 'warn'); return; }
-    modal('Invite internal user', `<div class="form-grid">${field('Full name', inp({ id: 'sqIuName' }), { req: true })}${field('Work email', inp({ id: 'sqIuEmail', t: 'email' }), { req: true })}${field('Role', sel(STAFF_ROLES, { id: 'sqIuRole', v: 'Executive' }))}${field('Team', sel(TEAM_NAMES(), { id: 'sqIuTeam', v: 'Verification A' }))}${field('Skill (for routing)', sel(['—', 'Address / Field', 'Employment', 'Education', 'ID / Court'], { id: 'sqIuSkill' }))}${field('Capacity limit', inp({ id: 'sqIuCap', t: 'number', v: '30' }))}</div><div class="u-mt-3">${sw('Require MFA at first login', true, 'sqIuMfa')}</div><p class="small" id="sqIuErr" role="alert" style="color:var(--bad);margin-top:10px"></p>`,
+    modal('Invite internal user', `<div class="form-grid">${field('Full name', inp({ id: 'sqIuName' }), { req: true })}${field('Work email', inp({ id: 'sqIuEmail', t: 'email' }), { req: true })}${field('Role', sel(staffRoles(), { id: 'sqIuRole', v: 'Executive' }))}${field('Team', sel(TEAM_NAMES(), { id: 'sqIuTeam', v: 'Verification A' }))}${field('Skill (for routing)', sel(['—', 'Address / Field', 'Employment', 'Education', 'ID / Court'], { id: 'sqIuSkill' }))}${field('Capacity limit', inp({ id: 'sqIuCap', t: 'number', v: '30' }))}</div><div class="u-mt-3">${sw('Require MFA at first login', true, 'sqIuMfa')}</div><p class="small" id="sqIuErr" role="alert" style="color:var(--bad);margin-top:10px"></p>`,
       { sub: 'A sign-in account is created with a temporary password.', foot: '<button class="btn" data-act="closeAll">Cancel</button><button class="btn primary" data-act="sqIuSave">Add user</button>' });
   };
   ACT.sqIuSave = () => {
@@ -63,13 +65,16 @@
   ACT.editUser = el => {
     const u = USERS.find(x => x.id === el.dataset.id); if (!u) return;
     if (!canManage()) { toast('Only a Super Admin or Manager can change users', 'warn'); return; }
-    modal(`Edit · ${esc(u.name)}`, `<div class="form-grid">${field('Role', sel(STAFF_ROLES, { id: 'sqEuRole', v: u.role }))}${field('Team', sel(TEAM_NAMES(), { id: 'sqEuTeam', v: u.team }))}${field('Capacity', inp({ id: 'sqEuCap', t: 'number', v: u.cap }))}${field('Status', sel(['Active', 'On Leave', 'Disabled'], { id: 'sqEuStatus', v: /^Inactive/.test(u.status) ? 'Disabled' : u.status }))}</div><div class="callout u-mt-3">${ic('key-round')}<div>Disabled users cannot sign in. Changes are recorded in the audit log.</div></div>`,
+    modal(`Edit · ${esc(u.name)}`, `<div class="form-grid">${field('Role', sel(staffRoles(u.role), { id: 'sqEuRole', v: u.role }))}${field(u.tmpTeam && u.tmpTeam.on ? 'Own team' : 'Team', sel([...new Set([...TEAM_NAMES(), u.tmpTeam && u.tmpTeam.on ? u.tmpTeam.home : u.team].filter(Boolean))], { id: 'sqEuTeam', v: u.tmpTeam && u.tmpTeam.on ? u.tmpTeam.home : u.team }), u.tmpTeam && u.tmpTeam.on ? { hint: `Now in ${esc(u.tmpTeam.team)} until ${fmtDs(new Date(u.tmpTeam.to + 'T00:00'))} (temporary). Their own team comes back after that.` } : {})}${field('Capacity', inp({ id: 'sqEuCap', t: 'number', v: u.cap }))}${field('Status', sel(['Active', 'On Leave', 'Disabled'], { id: 'sqEuStatus', v: /^Inactive/.test(u.status) ? 'Disabled' : u.status }))}</div><div class="callout u-mt-3">${ic('key-round')}<div>Disabled users cannot sign in. Changes are recorded in the audit log.</div></div>`,
       { sub: esc(u.email), foot: `<button class="btn ghost" data-act="sqResetPw" data-id="${u.id}" style="margin-right:auto">${ic('key-round', 'sm')}Reset password</button><button class="btn" data-act="closeAll">Cancel</button><button class="btn primary" data-act="sqEuSave" data-id="${u.id}">Save changes</button>` });
   };
   ACT.sqEuSave = el => {
     const u = USERS.find(x => x.id === el.dataset.id); if (!u) return;
     const before = `${u.role} · ${u.team} · ${u.cap} · ${u.status}`;
-    Object.assign(u, { role: $('#sqEuRole').value, team: $('#sqEuTeam').value.trim() || u.team, cap: Math.max(0, +$('#sqEuCap').value || 0), status: $('#sqEuStatus').value });
+    const team = $('#sqEuTeam').value.trim();
+    if (u.tmpTeam && u.tmpTeam.on) { if (team) u.tmpTeam.home = team; }   // during a temporary change the field is their own team
+    else if (team) u.team = team;
+    Object.assign(u, { role: $('#sqEuRole').value, cap: Math.max(0, +$('#sqEuCap').value || 0), status: $('#sqEuStatus').value });
     userAudit('user.update', `${u.id} · ${before} → ${u.role} · ${u.team} · ${u.cap} · ${u.status}`);
     closeAll(); rerender(); toast(`${esc(u.name)} updated`); B.saveNow();
   };
