@@ -4,7 +4,8 @@ export class ApiError extends Error {
 }
 
 /* empty = same address as this app (or the dev proxy); otherwise the backend's own address */
-export const API_URL = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+/* …with or without a trailing /api: every call adds /api itself, so "https://host/api/" must not become /api/api */
+export const API_URL = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '').replace(/\/api$/, '');
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
 export async function api(path, { method = 'GET', body, keepalive = false, signal } = {}) {

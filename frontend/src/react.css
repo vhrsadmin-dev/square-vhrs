@@ -34,3 +34,6 @@
 .sq-fatal p{max-width:520px;color:var(--ink-3,#5b6478)}
 .sq-fatal.sq-overlay{background:rgb(var(--sq-blue-800-rgb, 0 41 163) / .55);color:#fff}
 .sq-fatal.sq-overlay p{color:#e8ecf8}
+
+/* a dialog or side panel is open: the floating Cliq button would cover its Save button (bottom right) */
+body:has(> .drawer, > .modal, > .scrim) .cliq-fab { display: none; }
