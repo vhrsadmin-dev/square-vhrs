@@ -9,7 +9,8 @@ import './react.css';
 function RequireAuth({ children }) {
   const { user } = useAuth();
   if (!user) {
-    if (window.location.hash) sessionStorage.setItem('sq.after-login', window.location.hash);   // come back to the same page after signing in
+    const here = window.location.pathname + window.location.search;
+    if (here !== '/' && here !== '/login') sessionStorage.setItem('sq.after-login', here);   // come back to the same page (e.g. /users) after signing in
     return <Navigate to="/login" replace />;
   }
   return children;
