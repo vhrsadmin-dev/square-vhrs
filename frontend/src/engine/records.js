@@ -106,6 +106,43 @@ export function hydrate({ records = {}, docs = {} }) {
   }
 }
 
+/* shared by several people at once: send only what this browser changed (the server merges it) */
+const MAPS = new Set(['FORM_DATA', 'CLIENT_CHECKS']), LOGS = new Set(['AUDIT', 'NOTIFS']);
+function docChange(c, d, was) {
+  if (MAPS.has(c) && d && typeof d === 'object' && !Array.isArray(d)) {
+    const old = was ? JSON.parse(was) || {} : {}, set = {};
+    for (const [k, v] of Object.entries(d)) if (JSON.stringify(v) !== JSON.stringify(old[k])) set[k] = v;
+    return { c, patch: { set, del: Object.keys(old).filter(k => !(k in d)) } };
+  }
+  if (LOGS.has(c) && Array.isArray(d)) {
+    const old = was ? JSON.parse(was) || [] : [], n = d.length - old.length;
+    if (n >= 0 && JSON.stringify(d.slice(n)) === JSON.stringify(old)) return { c, top: d.slice(0, n) };
+  }
+  return { c, d };
+}
+
+/** newer copies from the server (another person's change): [{ k, p, d }]. A record with unsaved changes here is left alone. */
+export function merge(c, rows) {
+  const r = reg.keyed[c]; if (!r) return 0;
+  const ids = idMap(), S = snap.keyed[c] || (snap.keyed[c] = new Map()); let n = 0;
+  const resolve = (cc, k) => reg.keyed[cc]?.arr.find(o => String(o?.[reg.keyed[cc].key]) === k);
+  for (const row of rows) {
+    let o = r.arr.find(x => String(x?.[r.key]) === row.k); const was = S.get(row.k);
+    if (o && was && JSON.stringify(encode(o, o, ids, new WeakSet())) !== was.s) continue;
+    if (!o) { o = {}; r.arr.push(o); }
+    replaceContents(o, decode(row.d, resolve)); ids.set(o, { c, k: row.k });
+    S.set(row.k, { s: JSON.stringify(encode(o, o, ids, new WeakSet())), p: r.arr.indexOf(o) }); n++;
+  }
+  return n;
+}
+/** newer entries of a shared map (check forms): only keys without unsaved changes here */
+export function mergeMap(c, entries) {
+  const target = reg.docs[c]; if (!target) return;
+  const old = snap.docs[c] ? JSON.parse(snap.docs[c]) || {} : {};
+  for (const [k, v] of Object.entries(entries)) { if (JSON.stringify(target[k]) !== JSON.stringify(old[k])) continue; target[k] = v; old[k] = v; }
+  const cur = Object.fromEntries(Object.keys(target).filter(k => k in old).map(k => [k, old[k]])); snap.docs[c] = JSON.stringify({ ...old, ...cur });
+}
+
 /** what changed since the last confirmed save */
 export function diff() {
   const ids = idMap();
@@ -118,7 +155,8 @@ export function diff() {
       const d = encode(o, o, ids, new WeakSet()), s = JSON.stringify(d);
       cur.set(k, { s, p });
       const was = prev.get(k);
-      if (!was || was.s !== s || was.p !== p) records.push({ c, k, p, d });
+      if (!was || was.s !== s) records.push({ c, k, p, d });
+      else if (was.p !== p) records.push({ c, k, p });          // moved in the list only: never send an old copy of the record
     });
     for (const k of prev.keys()) if (!cur.has(k)) records.push({ c, k, del: 1 });
     next.keyed[c] = cur;
@@ -126,7 +164,7 @@ export function diff() {
   for (const [c, val] of Object.entries(reg.docs)) {
     const d = encode(val, val, ids, new WeakSet()), s = JSON.stringify(d);
     next.docs[c] = s;
-    if (snap.docs[c] !== s) docs.push({ c, d });
+    if (snap.docs[c] !== s) docs.push(docChange(c, d, snap.docs[c]));
   }
   return { records, docs, commit: () => { Object.assign(snap.keyed, next.keyed); Object.assign(snap.docs, next.docs); } };
 }

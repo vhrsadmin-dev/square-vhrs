@@ -8,7 +8,7 @@
  */
 import Chart from 'chart.js/auto';
 import { api } from '../api.js';
-import { attach, hydrate, baseline } from './records.js';
+import { attach, hydrate, baseline, merge, mergeMap } from './records.js';
 import { store, preload, start, flush } from './sync.js';
 import { REACT_VIEWS, mountViews } from '../views/index.jsx';
 import { API_URL } from '../api.js';
@@ -49,6 +49,7 @@ export function bootEngine(ui) {
       changePassword: () => ui.changePassword(),
       resetPassword: async staffId => { const r = await api('/accounts/reset-password', { method: 'POST', body: { staffId } }); ui.tempPasswords([r], 'Password reset'); return r; },
       saveNow: () => flush(),
+      merge, mergeMap,                                  // newer records from the server into the lists (workflow, Client Master)
       showTempPasswords: (list, title) => ui.tempPasswords(list, title),
       api: (path, opts) => api(path, opts),            // for ported screens that call the server directly
       apiUrl: path => `${API_URL}/api${path}`,

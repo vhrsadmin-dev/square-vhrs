@@ -70,6 +70,8 @@ export async function flush({ keepalive = false } = {}) {
       fails = 0;
       emit({ state: 'saved', at: new Date(), error: null });
       if (res.provisioned?.length) hooks.onProvisioned(res.provisioned);
+      const lost = (res.skipped || []).filter(x => /^(FORM_DATA|CANDS)\//.test(x));
+      if (lost.length) window.toast?.('Not saved: this candidate is not with you any more. Reload the page to see the current state.', 'bad');
       if (res.skipped?.length) console.warn('[sync] not saved — your role cannot change:', res.skipped.join(', '));
     } catch (e) {
       /* put the settings back unless they were changed again meanwhile; records are re-compared next time */
