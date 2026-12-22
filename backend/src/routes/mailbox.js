@@ -181,10 +181,8 @@ mailboxRouter.get('/mailbox/new', wrap(async (req, res) => {
    Only emails of the signed-in person sent to or received from the client's registered contact addresses
    (exact address match through zoho_mail_addrs). Other emails in the same conversation are not shown. */
 async function clientContacts(clientId) {
-  const [[r]] = await pool.query("SELECT v FROM kv_store WHERE scope = 'global' AND k = 'sq.customers.v1'");
-  if (!r) return null;
-  let j; try { j = JSON.parse(r.v); } catch { return null; }
-  const c = (j.list || []).find(x => String(x.id) === String(clientId));
+  const [[r]] = await pool.query('SELECT doc FROM client_master WHERE id = ?', [String(clientId || '')]);
+  let c = null; try { c = r && JSON.parse(r.doc); } catch { /* unreadable record */ }
   if (!c) return null;
   const list = Array.isArray(c.contacts) && c.contacts.length ? c.contacts : [{ id: 'spoc', name: c.contact, email: c.email, primary: true }];
   const contacts = list.map(x => ({ id: String(x.id), name: x.name || '', designation: x.designation || '', primary: !!x.primary, email: String(x.email || '').trim().toLowerCase() })).filter(x => EMAIL.test(x.email));
@@ -306,7 +304,7 @@ mailboxRouter.get('/mailbox/messages', wrap(async (req, res) => {
 /* ---------------------------------------------------------------- reading */
 async function bodies(uid, msgs) {
   if (!msgs.length) return [];
-  const [atts] = await pool.query('SELECT id, message_pk, filename, mime, size_bytes size, content_id cid, inline_part inline, data IS NOT NULL stored, IF(inline_part = 1 AND size_bytes <= 3145728, data, NULL) data FROM zoho_mail_attachments WHERE user_id = ? AND message_pk IN (?)', [uid, msgs.map(m => m.id)]);
+  const [atts] = await pool.query('SELECT id, message_pk, filename, mime, size_bytes size, content_id cid, inline_part inline, data IS NOT NULL `stored`, IF(inline_part = 1 AND size_bytes <= 3145728, data, NULL) data FROM zoho_mail_attachments WHERE user_id = ? AND message_pk IN (?)', [uid, msgs.map(m => m.id)]);
   const [eds] = await pool.query('SELECT message_id, subject_edit, body_edit, note, UNIX_TIMESTAMP(edited_at) * 1000 edited_ms FROM zoho_mail_edits WHERE user_id = ? AND message_id IN (?)', [uid, msgs.map(m => `L${m.id}`)]);
   return msgs.map(m => {
     const mine = atts.filter(a => a.message_pk === m.id);
@@ -499,7 +497,7 @@ mailboxRouter.delete('/mailbox/messages/:id/edit', wrap(async (req, res) => {
 mailboxRouter.get('/mailbox/admin/overview', wrap(async (req, res) => {
   if (req.user.role_id !== 'superadmin') return res.status(403).json({ error: 'Only a Super Admin can see this.' });
   const [rows] = await pool.query(`SELECT u.name, u.email login, c.email mailbox, c.mode, c.status, c.last_ok_at lastOk, c.last_error lastError, c.sync_enabled syncEnabled,
-      (SELECT COUNT(*) FROM zoho_mail_messages m WHERE m.user_id = c.user_id) stored
+      (SELECT COUNT(*) FROM zoho_mail_messages m WHERE m.user_id = c.user_id) \`stored\`
     FROM zoho_mail_configs c JOIN app_users u ON u.id = c.user_id ORDER BY u.name`);
   res.json({ rows });
 }));

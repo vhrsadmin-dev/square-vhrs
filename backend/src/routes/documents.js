@@ -1,6 +1,8 @@
 /* Data Entry documents: upload, list, download, save OCR result, delete. Files are stored in MySQL (documents table). */
 import { Router } from 'express';
 import { pool } from '../db.js';
+import { accessFor } from '../rbac.js';
+import { fileGuard, filesChanged } from '../workflow.js';
 
 export const documentsRouter = Router();
 const MAX = 10 * 1024 * 1024;
@@ -25,16 +27,21 @@ documentsRouter.get('/documents-summary', async (req, res) => {
   res.json({ rows: rows.map(r => ({ ...r, n: +r.n })) });
 });
 
+/* candidates in the workflow: only the person they are with may add or remove files (src/workflow.js) */
+const guard = async (req, cand) => fileGuard(String(cand), req.user, new Set((req.access || (req.access = await accessFor(req.user))).actions));
+
 documentsRouter.post('/documents', async (req, res) => {
   const { cand, check, name, type, data } = req.body || {};
   if (!cand || !check || !name || !data) return res.status(400).json({ error: 'Choose a file to upload.' });
   if (!OK_TYPES.test(type || '')) return res.status(400).json({ error: 'Upload an image (JPG, PNG, WEBP, TIFF) or a PDF.' });
+  if (/^(doc:|applicant$)/.test(check)) { const no = await guard(req, cand); if (no) return res.status(403).json({ error: no }); }
   const buf = Buffer.from(String(data).replace(/^data:[^,]*,/, ''), 'base64');
   if (!buf.length) return res.status(400).json({ error: 'The file is empty.' });
   if (buf.length > MAX) return res.status(413).json({ error: 'Files can be up to 10 MB.' });
   const [r] = await pool.query('INSERT INTO documents (cand_id, check_key, file_name, mime_type, size_bytes, content, uploaded_by) VALUES (?,?,?,?,?,?,?)',
     [String(cand).slice(0, 40), String(check).slice(0, 60), String(name).slice(0, 255), type, buf.length, buf, req.user.id]);
   const [[row]] = await pool.query(`SELECT ${meta} FROM documents WHERE id = ?`, [r.insertId]);
+  await filesChanged(String(cand).slice(0, 40), String(check), req.user, 'Document uploaded', String(name).slice(0, 255));
   res.json({ doc: { ...row, ocrDone: false } });
 });
 
@@ -61,7 +68,11 @@ documentsRouter.get('/documents/:id/ocr', async (req, res) => {
 });
 
 documentsRouter.delete('/documents/:id', async (req, res) => {
+  const [[d]] = await pool.query('SELECT cand_id, check_key, file_name FROM documents WHERE id = ?', [req.params.id]);
+  if (!d) return res.json({ ok: true });
+  if (/^(doc:|applicant$)/.test(d.check_key)) { const no = await guard(req, d.cand_id); if (no) return res.status(403).json({ error: no }); }
   await pool.query('DELETE FROM documents WHERE id = ?', [req.params.id]);
+  await filesChanged(d.cand_id, d.check_key, req.user, 'Document removed', d.file_name);
   res.json({ ok: true });
 });
 

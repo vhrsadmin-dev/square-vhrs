@@ -19,6 +19,7 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { pool } from '../db.js';
+import { filesChanged } from '../workflow.js';
 
 export const uploadLinksRouter = Router();      // behind requireAuth
 export const uploadPublicRouter = Router();     // no sign-in
@@ -152,6 +153,8 @@ uploadPublicRouter.get('/public/upload/:token', async (req, res) => {
 });
 uploadPublicRouter.post('/public/upload/:token/files', async (req, res) => {
   const l = await linkOf(req, res); if (!l) return;
+  const [[wf]] = await pool.query('SELECT stage FROM wf_candidates WHERE cand_id = ?', [l.cand_id]);
+  if (wf && ['ops', 'verified'].includes(wf.stage)) return res.status(410).json({ error: 'Your documents are complete and being verified. Contact Voltech if something must be changed.' });
   if (limited(`link:${l.id}`, 60, 10 * 60e3)) return res.status(429).json({ error: 'Too many uploads in a short time — wait a few minutes.' });
   const { key, name, type, data } = req.body || {};
   const doc = parseDocs(l.docs).find(d => d.key === key);
@@ -168,6 +171,7 @@ uploadPublicRouter.post('/public/upload/:token/files', async (req, res) => {
   if (n >= MAX_FILES) return res.status(400).json({ error: 'This link has reached its upload limit. Contact Voltech.' });
   const safe = String(name || `document.${real}`).replace(/[\\/\r\n\0]/g, '_').slice(0, 200);
   const [r] = await pool.query('INSERT INTO documents (cand_id, check_key, file_name, mime_type, size_bytes, content, uploaded_by) VALUES (?,?,?,?,?,?,NULL)', [l.cand_id, key, safe, type, buf.length, buf]);
+  await filesChanged(l.cand_id, key, null, 'Document uploaded', safe);
   await pool.query('INSERT INTO upload_link_files (link_id, doc_id) VALUES (?,?)', [l.id, r.insertId]);
   await pool.query('UPDATE upload_links SET upload_count = upload_count + 1, last_upload_at = UTC_TIMESTAMP(), submitted_at = NULL WHERE id = ?', [l.id]);
   res.json({ file: { id: r.insertId, name: safe, size: buf.length, at: new Date(), mine: true } });
@@ -176,7 +180,9 @@ uploadPublicRouter.delete('/public/upload/:token/files/:id', async (req, res) =>
   const l = await linkOf(req, res); if (!l) return;
   const [[f]] = await pool.query('SELECT doc_id FROM upload_link_files WHERE link_id = ? AND doc_id = ?', [l.id, +req.params.id]);
   if (!f) return res.status(404).json({ error: 'You can only remove files you uploaded with this link.' });
+  const [[gone]] = await pool.query('SELECT check_key, file_name FROM documents WHERE id = ?', [f.doc_id]);
   await pool.query('DELETE FROM documents WHERE id = ? AND cand_id = ?', [f.doc_id, l.cand_id]);
+  if (gone) await filesChanged(l.cand_id, gone.check_key, null, 'Document removed', gone.file_name);
   await pool.query('DELETE FROM upload_link_files WHERE link_id = ? AND doc_id = ?', [l.id, f.doc_id]);
   await pool.query('UPDATE upload_links SET upload_count = GREATEST(upload_count - 1, 0) WHERE id = ?', [l.id]);
   res.json({ ok: true });
