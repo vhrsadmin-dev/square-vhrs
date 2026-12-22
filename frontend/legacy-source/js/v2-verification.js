@@ -69,5 +69,5 @@ ACT.vBackCands = () => { S.vcand = null; S.vt = null; rerender(); };
 (() => {
   const goPrev = ACT.go;
   ACT.go = el => { if (el && el.dataset && el.dataset.r && el.dataset.r.startsWith('vf-')) S.vcand = null; return goPrev(el); };
-  window.addEventListener('hashchange', () => { if (/^#?vf-/.test(location.hash)) S.vcand = null; });
+  window.addEventListener('sq:route', () => { if (/^vf-/.test(pathRoute())) S.vcand = null; });
 })();

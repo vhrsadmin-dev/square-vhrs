@@ -3,7 +3,7 @@
    · Folders      create, rename and delete your own folders (empty ones only); they are created in Zoho Mail too
    · Move         move an email / a conversation to another folder (Zoho Mail is updated)
    · Full screen  read an email over the whole window (Esc to leave)
-   · New tab      open an email in its own browser tab (#mailview)
+   · New tab      open an email in its own browser tab (/mailview?mail=<id>)
    · Formatting   reply, reply all, forward and "Edit a copy" keep the original email exactly — tables, pictures,
                   signatures, colours and alignment. The original sits in its own editable frame; when the email is
                   sent its styles are written onto each element (inline), which is how mail programs keep layout. */
@@ -184,11 +184,11 @@ ACT.zmMoveTo = async el => {
 /* ---------------------------------------------------------------- full screen + new tab */
 ACT.zmFull = () => { ZM.full = !ZM.full; const r = $('#zmRead'); if (r) r.classList.toggle('zm-fs', ZM.full); document.body.classList.toggle('zm-fs-on', ZM.full); zmPaint('reader'); };
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && ZM.full && !document.querySelector('.modal,.menu,#emWin')) { ACT.zmFull(); } });
-addEventListener('hashchange', () => { if (ZM.full) { ZM.full = false; document.body.classList.remove('zm-fs-on'); } });
+addEventListener('sq:route', () => { if (ZM.full) { ZM.full = false; document.body.classList.remove('zm-fs-on'); } });
 { const paint = zmPaint; zmPaint = function (part) { const r = paint.apply(this, arguments); const el = $('#zmRead'); if (el) el.classList.toggle('zm-fs', !!ZM.full); return r; }; }
-ACT.zmNewTab = el => { closeAll(true); const u = new URL(location.href); u.searchParams.set('mail', el.dataset.id); u.hash = 'mailview'; window.open(u.toString(), '_blank', 'noopener'); };
+ACT.zmNewTab = el => { closeAll(true); const u = new URL('/mailview', location.origin); u.searchParams.set('mail', el.dataset.id); window.open(u.toString(), '_blank', 'noopener'); };
 
-/* #mailview?mail=<id> — one email (and its conversation, newest first) on its own page */
+/* /mailview?mail=<id> — one email (and its conversation, newest first) on its own page */
 const MV = { data: null, err: '', id: 0 };
 TITLES.mailview = ['Email', 'Inbox'];
 VIEWS.mailview = () => {

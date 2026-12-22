@@ -543,7 +543,7 @@ ACT.zsSave = async (el, ev, confirmSwitch) => {
     const r = await zmApi('/mailbox/config', { method: 'PUT', body: { ...f, confirmSwitch: !!confirmSwitch } });
     closeAll(); toast(r.warning ? esc(r.warning) : needConnect ? 'Saved · opening Zoho to sign in…' : 'Saved · fetching your emails from Zoho', r.warning ? 'warn' : 'ok');
     if (needConnect) {   /* straight on to Zoho's sign-in page; if that can't start, the page says why */
-      try { const { url } = await zmApi('/zoho/connect?back=%23inbox'); location.assign(url); return; }
+      try { const { url } = await zmApi('/zoho/connect?back=inbox'); location.assign(url); return; }
       catch (x) { toast(esc(x.message), 'bad'); }
     }
     Object.assign(ZM, { cfg: null, st: null, folders: null, list: null, sel: null, read: null, box: 'inbox', page: 1 }); ZM.checked.clear(); rerender();
@@ -553,7 +553,7 @@ ACT.zsSave = async (el, ev, confirmSwitch) => {
     err.textContent = e.message;
   }
 };
-ACT.zsConnect = async () => { try { const { url } = await zmApi('/zoho/connect?back=%23inbox'); location.assign(url); } catch (e) { toast(esc(e.message), 'bad'); } };
+ACT.zsConnect = async () => { try { const { url } = await zmApi('/zoho/connect?back=inbox'); location.assign(url); } catch (e) { toast(esc(e.message), 'bad'); } };
 ACT.zsRemove = () => {
   cstConfirm('Disconnect your Zoho Mail?', 'Square stops checking your Zoho mailbox and forgets the saved app password. The emails already stored stay in Square. Nothing changes in Zoho Mail.', 'Disconnect', async () => {
     try { await zmApi('/mailbox/config', { method: 'DELETE' }); closeAll(); toast('Zoho Mail disconnected · stored emails kept'); Object.assign(ZM, { cfg: null, st: null, folders: null, list: null, sel: null, read: null }); rerender(); }
@@ -565,12 +565,12 @@ ACT.zsRemove = () => {
 {
   const p = new URLSearchParams(location.search), z = p.get('zoho');
   if (z) {
-    history.replaceState(history.state, '', location.pathname + location.hash);
+    setAddress(location.pathname);   // drop ?zoho= from the address
     setTimeout(() => toast({ connected: 'Zoho connected · fetching your emails', denied: 'Zoho sign-in was cancelled', client: 'Zoho did not accept the Client ID / Secret — check them and the data centre in Settings', cert: 'The connection to Zoho was blocked by a certificate problem — see the message on the Zoho Mail page', failed: 'Zoho sign-in didn’t work — the reason is shown on the Zoho Mail page' }[z] || 'Back from Zoho', z === 'connected' ? 'ok' : 'warn'), 600);
   }
 }
 
-/* menu: one "Inbox" entry for sending and receiving real Zoho mail (route #inbox; #zohomail still opens it).
+/* menu: one "Inbox" entry for sending and receiving real Zoho mail (page /inbox; the old /zohomail address still opens it).
    The old prototype intake pages (demo client emails) leave the menu — under account menu → More pages as
    "Client email intake"; Duplicate Cases moves to Case Management. */
 {
@@ -589,8 +589,8 @@ ACT.zsRemove = () => {
   NAV_ICON.Inbox = 'inbox'; BNAV_SHORT.Inbox = 'Inbox';
   TITLES.inbox = ['Inbox', '']; TITLES.zohomail = ['Inbox', ''];
   NAV_DESC.inbox = ZM_DESC; NAV_DESC['intake-mail'] = 'Demo client emails for case intake (prototype).';
-  if (location.hash === '#zohomail') history.replaceState(history.state, '', `${location.pathname}${location.search}#inbox`);
-  addEventListener('hashchange', () => { if (location.hash === '#zohomail') location.replace('#inbox'); });
+  if (pathRoute() === 'zohomail') setAddress(`/inbox${location.search}`);
+  addEventListener('sq:route', () => { if (pathRoute() === 'zohomail') { setAddress('/inbox'); render(); } });
   TITLES['intake-mail'] = ['Client email intake', 'More pages']; TITLES['intake-sent'] = ['Client email intake · sent', 'More pages'];
 }
 
@@ -647,7 +647,7 @@ async function znCatchUp() {
     const r = await zmApi(`/mailbox/new?after=${ZN.lastId}`);
     if (ZN.lastId) {
       r.rows.slice().reverse().forEach(znPopup);
-      if (r.total > r.rows.length) toast(`${r.total} new emails · <a href="#inbox">open Mail</a>`, 'info');
+      if (r.total > r.rows.length) toast(`${r.total} new emails · <a href="/inbox">open Mail</a>`, 'info');
     }
     znRemember(r.maxId);
   } catch (e) { /* not set up / offline */ }

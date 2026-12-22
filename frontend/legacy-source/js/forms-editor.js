@@ -456,7 +456,7 @@ function fbDocPage(body, mode, D) { // mode: 'edit' | 'view'
       case 'heading': inner = `<div class="dc-h l${b.level || 1}" ${ce}>${sub(b.text || '')}</div>`; break;
       case 'para': inner = `<p class="dc-p" ${ce}>${sub(b.text || '')}</p>`; break;
       case 'field': inner = `<div class="dc-f"><span>${esc(b.label || 'Field')}</span><b>${view ? sub(`{{${b.ph}}}`) : `<span class="dc-phc">{{${esc(b.ph)}}}</span>`}</b></div>`; break;
-      case 'image': inner = `<div class="dc-img ${b.src || 'company'}">${b.src === 'client' ? `${ic('building-2')}<span>Client logo</span>` : b.src === 'placeholder' ? `${ic('image')}<span>Image</span>` : '<img src="Asset/images/square-logo-web.svg" alt="Company logo">'}</div>`; break;
+      case 'image': inner = `<div class="dc-img ${b.src || 'company'}">${b.src === 'client' ? `${ic('building-2')}<span>Client logo</span>` : b.src === 'placeholder' ? `${ic('image')}<span>Image</span>` : '<img src="/Asset/images/square-logo-web.svg" alt="Company logo">'}</div>`; break;
       case 'table': inner = `<table class="dc-t">${(b.rows || []).map((r, ri) => `<tr>${r.map((c, ci) => ri === 0 ? `<th ${view ? '' : `contenteditable="true" data-cec="${b.id}:${ri}:${ci}"`}>${sub(c)}</th>` : `<td ${view ? '' : `contenteditable="true" data-cec="${b.id}:${ri}:${ci}"`}>${sub(c)}</td>`).join('')}</tr>`).join('')}</table>`; break;
       case 'divider': inner = '<hr class="dc-hr">'; break;
       case 'sign': inner = `<div class="dc-sign">${(b.labels || ['Signature']).map(l => `<div><span class="dc-sl"></span><small>${esc(l)}</small></div>`).join('')}</div>`; break;
@@ -479,7 +479,7 @@ function fbDocPage(body, mode, D) { // mode: 'edit' | 'view'
   const clientName = D ? D.ph.client_name : view ? FT_PH_SAMPLE.client_name : 'Client';
   return list.map((blocks, pi) => `<div class="dc-page ${land ? 'land' : ''} ${pg.theme === 'report' ? 'rp' : ''}" style="--pw:${w}mm;--ph:${h}mm;--pm:${pg.margin}mm">
     ${pg.watermark ? `<div class="dc-wm" aria-hidden="true">${esc(pg.watermark)}</div>` : ''}
-    <header class="dc-head">${!pg.logo ? '' : pg.theme === 'report' ? '<img src="Asset/images/square-logo-on-dark.svg" alt="Square by VHRS" class="dc-logo">' : '<img src="Asset/images/square-logo-web.svg" alt="" class="dc-logo">'}<span class="grow">${sub(pg.header || '')}</span>${pg.clientLogo ? `<span class="dc-clogo">${ic('building-2', 'sm')}${esc(clientName)}</span>` : ''}</header>
+    <header class="dc-head">${!pg.logo ? '' : pg.theme === 'report' ? '<img src="/Asset/images/square-logo-on-dark.svg" alt="Square by VHRS" class="dc-logo">' : '<img src="/Asset/images/square-logo-web.svg" alt="" class="dc-logo">'}<span class="grow">${sub(pg.header || '')}</span>${pg.clientLogo ? `<span class="dc-clogo">${ic('building-2', 'sm')}${esc(clientName)}</span>` : ''}</header>
     ${pg.conf && pi === 0 ? `<div class="dc-conf">${esc(pg.conf)}</div>` : ''}
     <div class="dc-body" ${view ? '' : 'data-dl="block:doc"'}>${blocks.map(blk).join('') || (view ? '' : `<div class="fb-drop-empty">${ic('plus', 'sm')}Drag elements here</div>`)}</div>
     <footer class="dc-foot"><span class="grow">${sub(pg.footer || '')}</span>${pg.pageNo ? `<span>Page ${pi + 1} of ${list.length}</span>` : ''}</footer></div>`).join('');
@@ -833,10 +833,10 @@ function fbRefreshField(id) {
 function fbRepaintKeep() { const a = document.activeElement, id = a && a.dataset ? Object.entries(a.dataset).map(([k, v]) => `[data-${k.replace(/[A-Z]/g, m => '-' + m.toLowerCase())}="${v}"]`).join('') : ''; fbRepaint(); if (id && a && !a.isConnected) { const n = $('#fbRoot ' + id); n && n.focus(); } }
 
 /* ---------- guards: route change, refresh, reopen after refresh ---------- */
-window.addEventListener('hashchange', () => {
-  if (!FB.open || location.hash === '#forms') return;
-  const target = location.hash.replace('#', '');
-  if (FB.dirty) { history.replaceState(history.state, '', '#forms'); render(); fbClose(false, () => go(target)); }
+window.addEventListener('sq:route', () => {
+  if (!FB.open || pathRoute() === 'forms') return;
+  const target = pathRoute();
+  if (FB.dirty) { setAddress('/forms'); render(); fbClose(false, () => go(target)); }
   else fbClose(true);
 });
 window.addEventListener('beforeunload', e => { if (FB.open && FB.dirty) { e.preventDefault(); e.returnValue = ''; } });

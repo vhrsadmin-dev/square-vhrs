@@ -162,7 +162,7 @@ const ntIcon = (t, c = '') => `<span class="nt-ic ${t.tone} ${c}">${ic(t.ic)}</s
 const ntFacts = v => [['Client', v.client], ['Batch ID', v.batch], ['Verification check', v.check], [v.byL, v.by], ['Date and time', ntDT(v.at)]];
 let NT_CUR = null;
 function ntPop() {
-  const q = ['login', 'invite'].includes(S.route) || /^#invite\//.test(location.hash) ? [] : ntQueue(); let el = $('#ntPop');
+  const q = ['login', 'invite'].includes(S.route) || /^invite\//.test(pathRoute()) ? [] : ntQueue(); let el = $('#ntPop');
   if (!q.length) { if (el) el.remove(); NT_CUR = null; return; }
   let i = q.findIndex(e => e.id === NT_CUR); if (i < 0) { i = 0; NT_CUR = q[0].id; }
   const v = ntView(q[i]), sig = [NT_CUR, i, q.length, S.role].join();
@@ -396,6 +396,7 @@ ACT.ntClear = () => { localStorage.removeItem(NT_KEY); NT = null; NT_MEM = false
 function ntSeed() {
   if (ntRead(NT_KEY, null)) return;
   NT = { v: 1, ev: [], sys: {} }; ntKeep();
+  if (window.SQ_BRIDGE || !CANDS.some(c => c.batchId)) return;   // live app: no sample notifications
   const L = [...CANDS.filter(c => c.batchId && c.client === NT_CLIENT && c.id !== 'CAN-26253'), ...CANDS.filter(c => c.batchId && c.client !== NT_CLIENT)], own = c => c.checks.find(k => k.assignee === 'Deepak Thangaraj') || c.checks[0], G = {};
   NT_TYPES.forEach((t, i) => { const c = G[t.g || t.k] = G[t.g || t.k] || L[Object.keys(G).length % L.length]; ntDemoFire(t.k, c, own(c), { at: new Date(Date.now() - (16 - i) * 4.3 * 36e5).toISOString(), seen: i < 12 }); });
   ntEdit(s => s.ev.forEach(e => { e.pop = false; }));
@@ -405,6 +406,6 @@ function ntSeed() {
 if (emLogOwn().some(m => m.nt)) ntWrite(EM_LKEY, emLogOwn().filter(m => !m.nt));
 ntSeed();
 const ntSetRole = ACT.setRole; ACT.setRole = el => { NT_CUR = null; ntSetRole(el); ntSync(); };
-addEventListener('hashchange', () => ntSync());
+addEventListener('sq:route', () => ntSync());
 addEventListener('load', () => ntSync());
 addEventListener('storage', e => { if (e.key === NT_KEY && !NT_MEM) { ntLoad(); ntSync(); } });   // another tab (e.g. signed in as the client) gets the pop-up live

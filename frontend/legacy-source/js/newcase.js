@@ -6,7 +6,7 @@
    4 · Wizard     #newcase — multi-step form, drafts, duplicate check, previews, create
    5 · List       Candidate List — summary cards, entry-method tabs, advanced table (one list for all methods)
    6 · Case file  "Intake & documents" + "Remarks" tabs, method actions, invitation / vendor history
-   7 · Vendor     #vendor/<token> — the case-specific page the vendor sees
+   7 · Vendor     /vendor/<token> — the case-specific page the vendor sees
    Every case — whatever the method — is created through the Client Master (cu.cases) and joins CANDS via
    ivAddCase(), so there is one candidate record and one list. Email delivery, secure links, reminders and the
    vendor portal are SIMULATED in this browser (prototype): nothing is sent, and the UI says so.
@@ -193,8 +193,8 @@ try {
 /* menu entry: Data Entry → Candidate Creation (placed by v2-menu.js) */
 NAV_MORE[0].items.push(['newcase', 'Candidate Creation', 'user-plus', NC_ROLES_CREATE]);
 TITLES.newcase = ['Candidate Creation', 'Data Entry'];
-{ const _r = render; render = function () { const m = /^#vendor\/(.+)$/.exec(location.hash); if (m) { ncVpRoute(decodeURIComponent(m[1])); return; } return _r(); }; }
-window.addEventListener('hashchange', () => { const m = /^#vendor\/(.+)$/.exec(location.hash); if (m) ncVpRoute(decodeURIComponent(m[1])); });
+{ const _r = render; render = function () { const m = /^vendor\/(.+)$/.exec(pathRoute()); if (m) { ncVpRoute(m[1]); return; } return _r(); }; }
+window.addEventListener('sq:route', () => { const m = /^vendor\/(.+)$/.exec(pathRoute()); if (m) ncVpRoute(m[1]); });
 
 /* =====================================================================================================
    3 · METHOD CHOOSER
@@ -729,7 +729,7 @@ document.addEventListener('drop', e => { const z = e.target.closest && e.target.
 /* ---------- leaving an unsaved form ---------- */
 document.addEventListener('click', e => {
   if (S.route !== 'newcase' || !NCW || !NCW.dirty) return;
-  const a = e.target.closest && e.target.closest('a[href^="#"]:not([href="#"]), [data-act="go"], #backBtn, [data-act="openCand"], [data-act="setRole"], [data-act="newCand"], [data-act="morePages"]');
+  const a = e.target.closest && e.target.closest('a[href^="/"], [data-act="go"], #backBtn, [data-act="openCand"], [data-act="setRole"], [data-act="newCand"], [data-act="morePages"]');
   if (!a || a.closest('.ncw, .modal') || S.ncLeaving) return;
   e.preventDefault(); e.stopImmediatePropagation();
   cstConfirm('Leave without saving?', 'You have unsaved changes to this case. Save a draft to finish later, or leave and discard them.', 'Leave without saving', () => { S.ncLeaving = true; ncEnd(); a.click(); S.ncLeaving = false; });
@@ -737,7 +737,7 @@ document.addEventListener('click', e => {
 }, true);
 ACT.ncDraftGo = () => { const a = S.ncLeaveEl; closeAll(true); ncDraftSave(); ncEnd(); toast('Draft saved'); if (a) { S.ncLeaving = true; a.click(); S.ncLeaving = false; } };
 window.addEventListener('beforeunload', e => { if (S.route === 'newcase' && NCW && NCW.dirty) { e.preventDefault(); e.returnValue = ''; } });
-window.addEventListener('hashchange', () => { if (NCW && NCW.dirty && S.route !== 'newcase' && !/^#newcase/.test(location.hash)) { ncDraftSave(); ncEnd(); toast('Your unsaved case was kept as a draft', 'info'); } });
+window.addEventListener('sq:route', () => { if (NCW && NCW.dirty && S.route !== 'newcase' && !/^newcase/.test(pathRoute())) { ncDraftSave(); ncEnd(); toast('Your unsaved case was kept as a draft', 'info'); } });
 
 /* =====================================================================================================
    5 · CANDIDATE LIST — one list for every entry method
@@ -997,7 +997,7 @@ ACT.ncInvRevoke = el => { const c = ivCand(el.dataset.id); cstConfirm('Revoke th
 ACT.ncInvRestore = el => { const c = ivCand(el.dataset.id); ivSet(c, { off: false }, 'Link Enabled'); ncEdit(c, x => ncLog(x, 'Link restored', '', 'ok', 'lock-open')); ncRe(); toast('Link restored'); };
 
 /* vendor actions */
-const ncVUrl = v => location.href.split('#')[0] + '#vendor/' + v.tok;
+const ncVUrl = v => `${location.origin}/vendor/${encodeURIComponent(v.tok)}`;
 ACT.ncVCopy = el => { const c = ivCand(el.dataset.id), u = ncVUrl(ncRec(c).vendor); (navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(u) : Promise.reject()).then(() => toast('Vendor link copied · it opens only this case'), () => { prompt('Copy the vendor link', u); }); };
 ACT.ncVOpen = el => { const c = ivCand(el.dataset.id); window.open(ncVUrl(ncRec(c).vendor), '_blank', 'noopener'); };
 ACT.ncVAssign = el => { const c = ivCand(el.dataset.id), r = ncRec(c), v = r.vendor;
@@ -1112,7 +1112,7 @@ window.addEventListener('storage', e => {
 });
 
 /* =====================================================================================================
-   7 · VENDOR PORTAL (#vendor/<token>) — one case, only what the vendor needs
+   7 · VENDOR PORTAL (/vendor/<token>) — one case, only what the vendor needs
    ===================================================================================================== */
 const VP = { tok: '', c: null, i: 0, e: {}, cat: '' };
 const NC_VPSTEPS = [['details', 'Candidate details', 'user'], ['docs', 'Documents', 'upload'], ['consent', 'Consent', 'shield-check'], ['review', 'Review & submit', 'send']];

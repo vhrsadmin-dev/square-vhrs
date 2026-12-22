@@ -3,7 +3,7 @@
    1 · Store      one record per candidate: link, statuses, dates, activity      (localStorage sq.invite.v1)
    2 · Cases      cases created from "New BGV case" join the candidate list (CANDS)
    3 · Staff side profile card, list columns, link actions, activity timeline
-   4 · Portal     #invite/<code> — the page the candidate sees. Its sections come from the checks assigned to
+   4 · Portal     /invite/<code> — the page the candidate sees. Its sections come from the checks assigned to
                   the case: fields from Form Templates, documents from the Check Master.
    Privacy: localStorage keeps statuses and non-personal answers (course, employer, dates …) only. Personal and
    ID details and file names stay in sessionStorage (gone when the tab closes); file contents stay in memory.
@@ -51,7 +51,7 @@ function ivSet(c, patch, act, d = '', by) {
 }
 const ivLink = r => r.off ? 'Disabled' : new Date(r.exp) < new Date() ? 'Expired' : 'Active';
 const ivUrl = r => IV_URL + r.tok;
-const ivHref = r => location.href.split('#')[0] + '#invite/' + r.tok;   // the address that works in this demo
+const ivHref = r => `${location.origin}/invite/${encodeURIComponent(r.tok)}`;   // the address that works in this demo
 /* keep the candidate's status and document score in step with the application */
 function ivSync(c) {
   const r = ivGet(c), kept = !!ivAll()[c.id];
@@ -158,7 +158,7 @@ ACT.ivReopen = el => { const c = ivCand(el.dataset.id);
   cstConfirm('Reopen application?', `<b>${esc(c.name)}</b> will be able to edit the application and submit it again.`, 'Reopen', () => { const r = ivGet(c); ivSet(c, { app: 'In Progress', pct: 95, doc: 'Document Pending', subAt: '', off: false, exp: new Date(Math.max(+new Date(r.exp), Date.now() + IV_DAYS * IV_DAY)).toISOString() }, 'Application Reopened'); ivRe(); toast('Application reopened · valid for 7 days'); }, { icon: 'pencil' }); };
 
 /* the demo address in emails opens the simulated portal */
-document.addEventListener('click', e => { const a = e.target.closest && e.target.closest(`a[href^="${IV_URL}"]`); if (!a || a.closest('[contenteditable=true]')) return; e.preventDefault(); e.stopPropagation(); window.open(location.href.split('#')[0] + '#invite/' + a.getAttribute('href').slice(IV_URL.length), '_blank', 'noopener'); }, true);
+document.addEventListener('click', e => { const a = e.target.closest && e.target.closest(`a[href^="${IV_URL}"]`); if (!a || a.closest('[contenteditable=true]')) return; e.preventDefault(); e.stopPropagation(); window.open(`${location.origin}/invite/${encodeURIComponent(a.getAttribute('href').slice(IV_URL.length))}`, '_blank', 'noopener'); }, true);
 /* the portal runs in another tab: refresh this one when it changes something */
 let IV_T = 0;
 window.addEventListener('storage', e => {

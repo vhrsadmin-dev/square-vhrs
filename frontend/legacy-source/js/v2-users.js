@@ -14,15 +14,15 @@ const ROLE_DESC = {
   'Client Admin': 'Client portal: the whole organisation’s candidates and reports.', 'Client User': 'Client portal: only the candidates they submitted.',
 };
 const AR_Q = (() => { const d = new Date(), q = Math.floor(d.getMonth() / 3) + 1; return `Q${q} ${d.getFullYear()}`; })();
-const umIsMgr = () => ['superadmin', 'manager'].includes((window.SQ_BRIDGE && SQ_BRIDGE.user.role) || S.role);
+const umIsMgr = () => (typeof rbacAct === 'function' ? rbacAct('users.manage') : ['superadmin', 'manager'].includes((window.SQ_BRIDGE && SQ_BRIDGE.user.role) || S.role));   // Roles & Permissions → Manage users and teams
 
-const UM_PEOPLE = ['users', 'clientusers', 'teams'], UM_ACCESS = ['roles', 'matrix', 'pending', 'review'];
+const UM_PEOPLE = ['users', 'clientusers', 'teams'], UM_ACCESS = ['roles', 'useraccess', 'matrix', 'pending', 'review'];
 NAV_AT.users = ['users', 'users', [...UM_PEOPLE, ...UM_ACCESS]];
 delete NAV_AT.roles;
 
 const UM_ADD = {
   users: ['Invite user', 'user-plus', 'inviteUser'], clientusers: ['Add client user', 'user-plus', 'cuNew'], teams: ['Add team', 'plus', 'teamEdit'],
-  roles: ['Add role', 'plus', 'roleNew'], matrix: ['Propose change', 'pencil', 'permChange'], pending: ['Propose change', 'pencil', 'permChange'], review: ['Complete review', 'badge-check', 'arComplete'],
+  roles: ['Add role', 'plus', 'roleNew'], useraccess: ['Refresh', 'refresh-cw', 'rbRefresh'], matrix: ['Propose change', 'pencil', 'permChange'], pending: ['Propose change', 'pencil', 'permChange'], review: ['Complete review', 'badge-check', 'arComplete'],
 };
 const umTeams = () => { if (!TEAMS.length) [...new Set(USERS.map(u => u.team).filter(Boolean))].forEach(n => TEAMS.push({ name: n, lead: (USERS.find(u => u.team === n && /Lead|Manager|Super/.test(u.role)) || {}).name || '', desc: '' })); return TEAMS; };
 
@@ -33,20 +33,20 @@ const umUsersPart = side => {
   const t = set.includes(S.tab.users) ? S.tab.users : set[0];
   S.tab.users = t;
   const [al, ai, aa] = UM_ADD[t];
-  const add = umIsMgr() ? btn(al, { c: 'primary', ic: ai, act: aa, dis: t === 'review' && !arAllDecided() }) : '';
+  const add = (roleSide ? (typeof rbacAct === 'function' ? rbacAct('roles.manage') : umIsMgr()) : umIsMgr()) ? btn(al, { c: t === 'useraccess' ? '' : 'primary', ic: ai, act: aa, dis: t === 'review' && !arAllDecided() }) : '';
   const items = roleSide
-    ? [['roles', 'Roles', PERM_ROLES.length], ['matrix', 'Permission matrix'], ['pending', 'Pending changes', PERM_PENDING.filter(p => p.st === 'Pending').length || null], ['review', 'Access review']]
+    ? [['roles', 'Roles', PERM_ROLES.length], ['useraccess', 'Access by user'], ['matrix', 'Permission matrix'], ['pending', 'Pending changes', PERM_PENDING.filter(p => p.st === 'Pending').length || null], ['review', 'Access review']]
     : [['users', 'Internal users', USERS.length], ['clientusers', 'Client users', CU.rows ? CU.rows.length : null], ['teams', 'Teams', umTeams().length]];
-  const body = { users: umInternal, clientusers: umClientUsers, teams: umTeamsView, roles: umRoles, matrix: umMatrix, pending: umPending, review: umReview }[t]();
+  const body = { users: umInternal, clientusers: umClientUsers, teams: umTeamsView, roles: umRoles, useraccess: () => (typeof umUserAccess === 'function' ? umUserAccess() : ''), matrix: umMatrix, pending: umPending, review: umReview }[t]();
   return { add, html: `<div class="card u-overflow-hidden">${tabsHTML(items, t, 'users', 'pad')}${body}</div>` };
 };
 
 /* ---------- Internal users (existing table) ---------- */
 const umInternal = () => `<div style="padding:0">${table('usersT', { key: 'id', rows: USERS, open: 'editUser', filters: [{ k: 'role', l: 'Role', opts: [...new Set(USERS.map(u => u.role))] }, { k: 'team', l: 'Team', opts: umTeams().map(t => t.name) }, { k: 'status', l: 'Status', opts: [...new Set(USERS.map(u => u.status))] }],
-  cols: [{ k: 'name', l: 'User', r: u => person(u.name, u.email) }, { k: 'role', l: 'Role', r: u => tchip(u.role, 'accent') }, { k: 'team', l: 'Team' }, { k: 'skill', l: 'Skill', r: u => `<span class="small">${u.skill || '—'}</span>` },
+  cols: [{ k: 'name', l: 'User', r: u => person(u.name, u.email) }, { k: 'role', l: 'Role', r: u => tchip(u.role, 'accent') }, { k: 'team', l: 'Team', r: u => (typeof ttCell === 'function' ? ttCell(u) : esc(u.team || '')) }, { k: 'skill', l: 'Skill', r: u => `<span class="small">${u.skill || '—'}</span>` },
     { k: 'cap', l: 'Capacity', r: u => u.cap ? `${u.load}/${u.cap}` : '—', cls: 'num' }, { k: 'mfa', l: 'MFA', r: u => u.mfa ? tchip('On', 'ok') : tchip('Off', 'bad') },
     { k: 'status', l: 'Status', r: u => tchip(u.status, u.status === 'Active' ? 'ok' : u.status === 'On Leave' ? 'pause' : '') }, { k: 'last', l: 'Last sign-in', r: u => `<span class="small faint">${esc(u.last || '—')}</span>` },
-    { k: 'act', l: '', sort: false, r: u => umIsMgr() ? btn('Edit', { c: 'xs', ic: 'pencil', act: 'editUser', data: `data-id="${u.id}"` }) : '' }] })}</div>`;
+    { k: 'act', l: '', sort: false, r: u => `<span class="row tight nowr">${umIsMgr() ? btn('Edit', { c: 'xs', ic: 'pencil', act: 'editUser', data: `data-id="${u.id}"` }) : ''}${typeof rbacAct === 'function' && rbacAct('roles.manage') ? btn('Access', { c: 'xs', ic: 'key-round', act: 'rbUserFor', data: `data-id="${u.id}"` }) : ''}</span>` }] })}</div>`;
 
 /* ---------- Client users: client portal accounts (server) ---------- */
 const CU = { rows: null, err: '' };
@@ -83,7 +83,7 @@ const umTeamsView = () => {
     { k: 'n', l: 'Members', cls: 'num', r: t => `${t.n}${t.n !== t.active ? `<span class="faint tiny"> · ${t.active} active</span>` : ''}` },
     { k: 'load', l: 'Workload', r: t => t.cap ? `<div style="min-width:110px">${bar(Math.round(t.load / t.cap * 100), t.load / t.cap > .9 ? 'bad' : t.load / t.cap > .75 ? 'warn' : 'ok')}<span class="tiny faint">${t.load} / ${t.cap} cases</span></div>` : '<span class="faint small">—</span>', sv: t => t.cap ? t.load / t.cap : 0 },
     { k: 'members', l: 'People', r: t => `<span class="small">${esc(t.members || '—')}</span>` },
-    { k: 'act', l: '', sort: false, r: t => umIsMgr() ? btn('Edit', { c: 'xs', ic: 'pencil', act: 'teamEdit', data: `data-id="${esc(t.name)}"` }) : '' }] })}</div>`;
+    { k: 'act', l: '', sort: false, r: t => umIsMgr() ? btn('Edit', { c: 'xs', ic: 'pencil', act: 'teamEdit', data: `data-id="${esc(t.name)}"` }) : '' }] })}</div>${typeof ttSection === 'function' ? ttSection() : ''}`;
 };
 ACT.teamEdit = el => { const t = el && el.dataset && el.dataset.id ? umTeams().find(x => x.name === el.dataset.id) : null;
   modal(t ? `Edit team · ${esc(t.name)}` : 'Add team', `<div class="form-grid">${field('Team name', inp({ id: 'tmName', v: t ? t.name : '' }), { req: true })}${field('Team lead', sel([['', '—'], ...USERS.filter(u => u.status !== 'Disabled').map(u => [u.name, `${u.name} · ${u.role}`])], { id: 'tmLead', v: t ? t.lead : '' }))}</div>${field('What the team does', inp({ id: 'tmDesc', v: t ? t.desc : '' }), { full: true })}<div class="u-mt-3">${field('Members', `<div class="grid g3" style="gap:6px;max-height:220px;overflow:auto">${USERS.map(u => `<label class="small row tight"><input type="checkbox" class="tm-m" value="${u.id}" ${t && u.team === t.name ? 'checked' : ''}>${esc(u.name)} <span class="faint tiny">${esc(u.team || '')}</span></label>`).join('')}</div>`, { full: true, hint: 'Ticking someone moves them to this team.' })}</div><p class="small" id="tmErr" role="alert" style="color:var(--bad)"></p>`,
@@ -105,7 +105,7 @@ const umRoles = () => {
     const grants = PERMS.filter(p => p[i + 1] && p[i + 1] !== 'No').length;
     return `<div class="check-card"><div class="ct"><span class="li-ic ${client ? 'teal' : 'accent'}">${ic(client ? 'building-2' : custom ? 'user-cog' : 'key-round')}</span><div class="grow"><b>${esc(r)}</b><div class="faint tiny">${esc((ROLE_DESC[r] || (PERM_PENDING.find(x => x.newRole === r) || {}).desc || 'Custom role'))}</div></div></div>
       <div class="row between u-mt-6px"><span class="small">${client ? 'Client portal' : `${count(r)} ${count(r) === 1 ? 'person' : 'people'}`} · ${grants} of ${PERMS.length} areas</span>${tchip(custom ? 'Custom' : 'System', custom ? 'info' : '')}</div>
-      <div class="row end u-mt-6px">${btn('View permissions', { c: 'xs', act: 'roleView', data: `data-i="${i}"` })}</div></div>`; }).join('')}</div></div>`;
+      <div class="row end u-mt-6px" style="gap:6px">${btn('View permissions', { c: 'xs', act: 'roleView', data: `data-i="${i}"` })}${typeof rbacAct === 'function' && rbacAct('roles.manage') ? btn('Edit access', { c: 'xs', ic: 'key-round', act: 'rbRoleEdit', data: `data-name="${esc(r)}"` }) : ''}</div></div>`; }).join('')}</div></div>`;
 };
 ACT.roleView = el => { S.tab.users = 'matrix'; S.permRole = +el.dataset.i; rerender(); };
 ACT.roleNew = () => modal('Add role', `<div class="form-grid">${field('Role name', inp({ id: 'rlName', ph: 'e.g. Senior Executive' }), { req: true })}${field('Start from', sel(PERM_ROLES.map((r, i) => [i, r]), { id: 'rlBase', v: '6' }), { hint: 'Copies that role’s permissions; adjust them in the matrix.' })}</div>${field('What this role is for', inp({ id: 'rlDesc' }), { full: true })}<p class="small" id="rlErr" role="alert" style="color:var(--bad)"></p>`,

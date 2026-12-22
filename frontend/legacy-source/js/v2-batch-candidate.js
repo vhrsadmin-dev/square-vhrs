@@ -502,18 +502,19 @@ ACT.apToChecks = el => { const c = CANDS.find(x => x.id === el.dataset.id); if (
 ACT.apOpenRec = el => { const c = CANDS.find(x => x.id === el.dataset.id); S.apOpen = el.dataset.id; if (c && c.batchId) S.apBatch = c.batchId; if (S.route === 'candidate-creation') { rerender(); scrollTo(0, 0); } else go('candidate-creation'); };
 
 /* leaving a page resets it; a click on its menu entry always shows its list */
-addEventListener('hashchange', () => {
-  if (location.hash !== '#candidate-creation') { S.apOpen = null; S.apForm = false; S.apBatch = null; }
-  if (location.hash !== '#batches') S.baShow = false;
-  if (location.hash !== '#collection') S.dcOpen = null;
+addEventListener('sq:route', () => {
+  const p = pathRoute();
+  if (p !== 'candidate-creation') { S.apOpen = null; S.apForm = false; S.apBatch = null; }
+  if (p !== 'batches') S.baShow = false;
+  if (p !== 'collection') S.dcOpen = null;
 });
 document.addEventListener('click', e => {
   const a = e.target.closest && e.target.closest('#nav a[href], #bnav a[href], #bnPop a[href]'); if (!a) return;
   const h = a.getAttribute('href');
-  if (h === '#batches') S.baShow = false;
-  if (h === '#candidate-creation') { S.apForm = false; S.apOpen = null; S.apBatch = null; }
-  if (h === '#collection') S.dcOpen = null;
-  if (h === location.hash && ['#batches', '#candidate-creation', '#collection'].includes(h)) { e.preventDefault(); rerender(); scrollTo(0, 0); }
+  if (h === '/batches') S.baShow = false;
+  if (h === '/candidate-creation') { S.apForm = false; S.apOpen = null; S.apBatch = null; }
+  if (h === '/collection') S.dcOpen = null;
+  if (h === location.pathname && ['/batches', '/candidate-creation', '/collection'].includes(h)) { e.preventDefault(); rerender(); scrollTo(0, 0); }
 }, true);
 
 /* other "new candidate" entry points: open the Batch List (and the client's first open batch when there is one) */
