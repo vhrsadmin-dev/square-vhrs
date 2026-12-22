@@ -19,9 +19,11 @@ export default function LoginPage() {
     setBusy(true); setError('');
     try {
       await login(email.trim(), password);
-      const back = sessionStorage.getItem('sq.after-login') || '';
+      let back = sessionStorage.getItem('sq.after-login') || '/';
       sessionStorage.removeItem('sq.after-login');
-      window.location.replace(`/${back}`);          // full load: the app starts fresh for this account
+      if (back.startsWith('#')) back = `/${back.slice(1)}`;                 // saved by the older version (#users)
+      if (!/^\/(?![/\\])/.test(back) || /^\/login\b/.test(back)) back = '/';   // only pages of this site
+      window.location.replace(back);          // full load: the app starts fresh for this account
     } catch (ex) {
       setError(ex.message); setBusy(false);
     }
