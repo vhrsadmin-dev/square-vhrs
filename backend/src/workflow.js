@@ -3,10 +3,12 @@
  *
  *   crt       CRT is entering the candidate (or the Team Lead returned it)
  *   tl        shared with Data Entry · waiting for the Data Entry Team Lead to assign it
- *   docs      assigned to a Data Entry member · documents are being collected
- *   entry     every required document is in · data entry
- *   ops       data entry complete · Operations verifies details, documents and checks
- *   verified  accepted by Operations · open for the verification teams
+ *   docs      assigned to a Data Entry member for document collection
+ *   collected documents checked and sent back · the Team Lead makes a data entry batch and assigns it
+ *   entry     assigned to a Data Entry member for data entry
+ *   verify    data entry submitted · every check is with its verification team (wf_checks, src/casework.js)
+ *   qc        every check is completed · quality control
+ *   done      QC cleared it · the report is in the CRT's completed list
  *
  * The candidate record itself stays in the candidates table (doc), where every other screen reads it. wf_candidates holds the
  * stage and who did what; wf_documents the required documents; wf_events the full history. A candidate can only move on through
@@ -14,9 +16,9 @@
  */
 import { pool, tx } from './db.js';
 
-export const STAGES = { crt: 'With CRT', tl: 'With Team Lead', docs: 'Collecting documents', entry: 'Data entry', ops: 'With Operations', verified: 'Verified by Operations' };
+export const STAGES = { crt: 'With CRT', tl: 'With Team Lead', docs: 'Document collection', collected: 'Documents collected', entry: 'Data entry', verify: 'In verification', qc: 'Quality control', done: 'Completed' };
 /* stage → what the other screens show on the candidate record */
-const RECORD = { crt: ['Not Started', 'Documents'], tl: ['Not Started', 'Documents'], docs: ['Pending Documents', 'Documents'], entry: ['Documents Received', 'Documents'], ops: ['Documents Received', 'Documents'], verified: ['Under Verification', 'Verification'] };
+const RECORD = { crt: ['Not Started', 'Documents'], tl: ['Not Started', 'Documents'], docs: ['Pending Documents', 'Documents'], collected: ['Documents Received', 'Documents'], entry: ['Documents Received', 'Documents'], verify: ['Under Verification', 'Verification'], qc: ['QC Pending', 'QC'], done: ['Closed', 'Terminal'] };
 const DONE_DOC = new Set(['Received', 'Not needed']);
 
 export const parse = v => { try { return JSON.parse(v); } catch { return null; } };
@@ -27,8 +29,9 @@ export const mob10 = v => String(v || '').replace(/\D/g, '').slice(-10);
 const nm = v => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const like = v => `%${String(v).replace(/[\\%_]/g, '\\$&')}%`;
 
-export const event = (c, e) => c.query('INSERT INTO wf_events (cand_id, handover_id, action, from_stage, to_stage, note, target_user, by_user, by_name, at) VALUES (?,?,?,?,?,?,?,?,?,?)',
-  [e.cand || null, e.handover || null, e.action, e.from || null, e.to || null, e.note ? s(e.note, 4000) : null, e.target || null, e.user?.id || null, e.user?.name || 'Candidate (upload link)', nowSql()]);
+/* target: one person to tell · act (+ team): everybody with this permission (in this verification team) · act '-': nobody */
+export const event = (c, e) => c.query('INSERT INTO wf_events (cand_id, handover_id, check_id, action, from_stage, to_stage, note, target_user, target_act, target_team, by_user, by_name, at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+  [e.cand || null, e.handover || null, e.check || null, s(e.action, 80), e.from || null, e.to || null, e.note ? s(e.note, 4000) : null, e.target || null, e.act || null, e.team || null, e.user?.id || null, e.user?.name || e.by || 'Candidate (upload link)', nowSql()]);
 
 /** the workflow row, locked for this transaction */
 export async function lockCand(c, id) {
@@ -45,17 +48,17 @@ export async function patchRecord(c, id, fn) {
   return d;
 }
 /** move to a stage: workflow row + record + history */
-export async function move(c, w, to, { user, action, note, target, set = {}, record } = {}) {
+export async function move(c, w, to, { user, action, note, target, act, team, set = {}, record } = {}) {
   const cols = { stage: to, updated_by: user?.id || null, updated_name: user?.name || 'Candidate (upload link)', updated_at: nowSql(), ...set };
   await c.query(`UPDATE wf_candidates SET ${Object.keys(cols).map(k => `${k} = ?`).join(', ')} WHERE cand_id = ?`, [...Object.values(cols), w.cand_id]);
-  await patchRecord(c, w.cand_id, d => { d.wfStage = to; [d.status, d.group] = RECORD[to]; if (to === 'verified') d.checks.forEach(k => { if (['Not Started', 'Pending Documents', 'Documents Received'].includes(k.status)) k.status = 'Under Verification'; }); if (record) record(d); });
-  await event(c, { cand: w.cand_id, action, from: w.stage, to, note, target, user });
+  await patchRecord(c, w.cand_id, d => { d.wfStage = to; [d.status, d.group] = RECORD[to]; if (record) record(d); });
+  await event(c, { cand: w.cand_id, action, from: w.stage, to, note, target, act, team, user });
   Object.assign(w, cols);
 }
 
 /* ---------------------------------------------------------------- creating candidates */
 const NAME = /^[A-Za-z][A-Za-z .'-]{0,59}$/;
-/** clean and check what was typed. `full` = everything data entry must have before the hand-over to Operations */
+/** clean and check what was typed. `full` = everything data entry must have before the hand-over to the verification teams */
 export function readFields(b, full = false) {
   const f = { first: s(b.first, 60), last: s(b.last, 60), emp: s(b.emp, 40), email: s(b.email, 120).toLowerCase(), dob: s(b.dob, 10), gender: s(b.gender, 10), father: s(b.father, 120),
     a1: s(b.a1, 200), a2: s(b.a2, 200), a3: s(b.a3, 200), dist: s(b.dist, 80), town: s(b.town, 80), state: s(b.state, 60), country: s(b.country, 60) || 'India', pin: s(b.pin, 10), remarks: s(b.remarks, 1000) };
@@ -111,7 +114,7 @@ export const cleanReq = L => { const seen = new Set(); return (Array.isArray(L) 
 export const recordChecks = (id, checks, made) => checks.map((k, i) => ({ id: `CHK-${id.replace(/\D/g, '')}-${i + 1}`, code: k.code, cat: k.cat, label: k.label, status: 'Not Started', assignee: '', tat: k.tat, due: { $d: new Date(+made + k.tatd * 864e5).toISOString() }, pct: 4, attempts: 0, detail: '', form: k.form }));
 
 /** one new candidate: record + workflow row + required documents + history. Call inside candidateLock(). */
-export async function createCandidate(c, { fields: f, client, clientName, batchId, tat, checks, req, handover, source, docsAvailable, stage, assignee, dupReason, user }) {
+export async function createCandidate(c, { fields: f, client, clientName, batchId, tat, checks, req, handover, source, docsAvailable, stage, assignee, dupReason, user, task, quiet }) {
   const [ids] = await c.query("SELECT rec_key FROM candidates WHERE rec_key LIKE 'CAN-%'");
   const n = Math.max(26000, ...ids.map(r => +((/^CAN-(\d+)$/.exec(r.rec_key) || [])[1]) || 0)) + 1, id = `CAN-${n}`;
   const made = new Date(), ck = cleanChecks(checks), days = Math.min(365, +tat || Math.max(10, ...ck.map(k => k.tatd))), at = nowSql(), [status, group] = RECORD[stage];
@@ -120,13 +123,13 @@ export async function createCandidate(c, { fields: f, client, clientName, batchI
     checks: recordChecks(id, ck, made), pct: 4, docPct: 0, done: 0, total: ck.length, result: 'N', batch: null, batchId: batchId || null, priority: 'Normal', consent: 'Pending', day: 1, tatd: days, due: { $d: new Date(+made + days * 864e5).toISOString() }, exp: '—',
     deChecks: ck.map(k => k.form), deStatus: 'Entry Pending', docCol: {}, wfStage: stage, rev: 1, ...(dupReason ? { dupNote: dupReason } : {}) };
   await c.query('INSERT INTO candidates (rec_key, pos, doc, deleted, updated_by) VALUES (?,?,?,0,?)', [id, mx.p + 1, JSON.stringify(doc), user.id]);
-  const w = { cand_id: id, name: doc.name.slice(0, 255), client_code: client, client_name: s(clientName, 255), mobile: f.contact || null, email: f.email || null, emp_code: f.emp || null, batch_id: batchId || null, handover_id: handover || null, source, docs_available: docsAvailable ? 1 : 0, stage,
+  const w = { cand_id: id, name: doc.name.slice(0, 255), client_code: client, client_name: s(clientName, 255), mobile: f.contact || null, email: f.email || null, emp_code: f.emp || null, batch_id: batchId || null, task_id: task || null, handover_id: handover || null, source, docs_available: docsAvailable ? 1 : 0, stage,
     created_by: user.id, created_name: user.name, created_at: at, updated_by: user.id, updated_name: user.name, updated_at: at,
     ...(stage !== 'crt' ? { shared_by: user.id, shared_name: user.name, shared_at: at } : {}), ...(assignee ? { assigned_to: assignee.id, assigned_name: assignee.name, assigned_by: user.id, assigned_by_name: user.name, assigned_at: at } : {}) };
   await c.query('INSERT INTO wf_candidates SET ?', [w]);
   await setRequired(c, id, cleanReq(req), user);
   await event(c, { cand: id, handover, action: 'Candidate created', to: 'crt', note: [`${doc.name} · ${ck.length} checks`, dupReason && `Possible duplicate — ${dupReason}`].filter(Boolean).join(' · '), user });
-  if (stage !== 'crt') await event(c, { cand: id, handover, action: assignee ? 'Assigned to Data Entry' : 'Shared with Data Entry', from: 'crt', to: stage, note: assignee ? assignee.name : docsAvailable ? '' : 'Documents not available yet', target: assignee && assignee.id !== user.id ? assignee.id : null, user });
+  if (stage !== 'crt') await event(c, { cand: id, handover, action: assignee ? 'Assigned to Data Entry' : 'Shared with Data Entry', from: 'crt', to: stage, note: assignee ? assignee.name : docsAvailable ? '' : 'Documents not available yet', target: assignee && assignee.id !== user.id ? assignee.id : null, act: quiet ? '-' : null, user });
   return { id, pos: mx.p + 1, doc, w };
 }
 /** creating is one at a time across the whole team, so two people can't add the same person (or get the same number) in the same second */
@@ -147,7 +150,7 @@ export async function setRequired(c, id, req, user) {
   }
   for (const k of have.keys()) if (!want.has(k)) await c.query('DELETE FROM wf_documents WHERE cand_id = ? AND doc_key = ?', [id, k]);
 }
-/** files changed: recompute each document's status, then move docs → entry (all in) or entry → docs (one is missing again) */
+/** files changed: recompute each document's status. The Data Entry member checks them and submits them to the Team Lead (routes/workflow.js) */
 export async function refreshDocs(c, w, user) {
   const [docs] = await c.query('SELECT * FROM wf_documents WHERE cand_id = ? FOR UPDATE', [w.cand_id]);
   const [files] = await c.query("SELECT check_key k, COUNT(*) n FROM documents WHERE cand_id = ? AND check_key LIKE 'doc:%' GROUP BY check_key", [w.cand_id]);
@@ -158,8 +161,10 @@ export async function refreshDocs(c, w, user) {
   }
   const done = docs.filter(d => DONE_DOC.has(d.status)).length, all = done === docs.length;
   await patchRecord(c, w.cand_id, d => { d.docCol = Object.fromEntries([...n].map(([k, v]) => [k, { ...((d.docCol || {})[k] || {}), n: v }])); d.docPct = docs.length ? Math.round(done / docs.length * 100) : 100; });
-  if (w.stage === 'docs' && all) await move(c, w, 'entry', { user, action: 'All documents collected', note: `${docs.length} of ${docs.length} documents`, set: { docs_done_at: nowSql() } });
-  else if (w.stage === 'entry' && !all) await move(c, w, 'docs', { user, action: 'Document missing again', note: docs.filter(d => !DONE_DOC.has(d.status)).map(d => d.doc_name).join(', '), set: { docs_done_at: null } });
+  if (all && !w.docs_done_at) {
+    w.docs_done_at = nowSql(); await c.query('UPDATE wf_candidates SET docs_done_at = ? WHERE cand_id = ?', [w.docs_done_at, w.cand_id]);
+    if (docs.length) await event(c, { cand: w.cand_id, action: 'All documents received', note: `${w.name} · ${docs.length} documents. Check them and submit them to the Team Lead.`, target: w.stage === 'docs' && w.assigned_to !== user?.id ? w.assigned_to : null, act: '-', user });
+  } else if (!all && w.docs_done_at) { w.docs_done_at = null; await c.query('UPDATE wf_candidates SET docs_done_at = NULL WHERE cand_id = ?', [w.cand_id]); }
   return { docs, all };
 }
 /** called by routes/documents.js and routes/uploadlinks.js after a file was added or removed */
@@ -177,14 +182,15 @@ export async function filesChanged(candId, checkKey, user, action, fileName) {
 export async function fileGuard(candId, user, acts) {
   const [[w]] = await pool.query('SELECT stage, assigned_to, assigned_name FROM wf_candidates WHERE cand_id = ?', [candId]);
   if (!w) return null;
-  if (w.stage === 'verified') return 'Operations has verified this candidate. The documents can’t be changed any more.';
-  if (w.stage === 'ops') return acts.has('workflow.verify') ? null : 'This candidate is already with Operations. Ask Operations to return it if a document must change.';
+  if (w.stage === 'qc' || w.stage === 'done') return 'The checks of this candidate are completed. The documents can’t be changed any more.';
+  if (w.stage === 'verify') return acts.has('checks.assign') ? null : 'This candidate is being verified. Ask the verification Team Lead if a document must change.';
   if (acts.has('workflow.assign')) return null;
+  if (w.stage === 'collected') return `The documents of this candidate were submitted to the Team Lead.`;
   if (w.stage === 'crt' || w.stage === 'tl') return acts.has('workflow.mail') ? null : 'This candidate is not assigned to you yet.';
   return w.assigned_to === user.id && acts.has('workflow.collect') ? null : `This candidate is assigned to ${w.assigned_name || 'someone else'}.`;
 }
 
-/** what is still missing before Operations can have the candidate */
+/** what is still missing before the verification teams can have the candidate */
 export async function openItems(c, w) {
   const [[r]] = await c.query('SELECT doc FROM candidates WHERE rec_key = ? AND deleted = 0', [w.cand_id]), d = parse(r?.doc) || {};
   const { e } = readFields(typedFields(d), true);

@@ -1,10 +1,13 @@
-/* Candidate workflow API: Mail → CRT → Team Lead → Data Entry → Operations. Rules: src/workflow.js. Permissions: src/rbac.js. */
+/* Candidate workflow API: CRT → Team Lead → Document collection → Team Lead → Data entry → verification teams (routes/cases.js). Rules: src/workflow.js. Permissions: src/rbac.js. */
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { pool, tx } from '../db.js';
-import { accessFor, needs, staffAccess } from '../rbac.js';
+import { accessFor, needs, needsOrDesk, staffAccess } from '../rbac.js';
 import { loadConfig, remoteAttachment } from '../mailsync.js';
 import { STAGES, parse, nowSql, fail, event, lockCand, patchRecord, move, readFields, recordFields, typedFields, findDuplicates, createCandidate, candidateLock, setRequired, cleanReq, recordChecks, refreshDocs, openItems, fileGuard } from '../workflow.js';
+import { routeChecks, workloads, caseSummary, newsRules } from '../casework.js';
+import { createLink, latestLink, linkUrl, publicLinkView } from './uploadlinks.js';
+import { sendLinkMail } from '../followups.js';
 
 export const workflowRouter = Router();
 const wrap = f => async (req, res, next) => { try { await f(req, res); } catch (e) { if (e.status) res.status(e.status).json({ error: e.message, ...(e.extra || {}) }); else next(e); } };
@@ -12,11 +15,13 @@ const ANY = ['workflow.mail', 'workflow.assign', 'workflow.collect', 'workflow.v
 const acts = async req => new Set((req.access || (req.access = await accessFor(req.user))).actions);
 const txt = (v, n = 1000) => String(v ?? '').trim().slice(0, n);
 const code = id => `HO-${String(id).padStart(5, '0')}`;
-/* Data Entry members see their own candidates; CRT, Team Leads and Operations see all */
-const ownOnly = A => !A.has('workflow.mail') && !A.has('workflow.assign') && !A.has('workflow.verify');
+/* Data Entry members work on their own candidates; CRT and Team Leads see all. Team Candidates shows the team's
+   candidates (DESK_STAGES) and the emails CRT sent to everybody in the team, to read: changing anything keeps its own permission. */
+const DESK_STAGES = ['tl', 'docs', 'collected', 'entry'];
+const ownOnly = A => !A.has('workflow.mail') && !A.has('workflow.assign');
 const VIEW = { id: 'cand_id', name: 'name', client: 'client_code', clientName: 'client_name', mobile: 'mobile', email: 'email', empCode: 'emp_code', batch: 'batch_id', handover: 'handover_id', source: 'source', docsAvailable: 'docs_available', stage: 'stage', returnReason: 'return_reason', returnedBy: 'returned_by',
   createdBy: 'created_name', createdAt: 'created_at', sharedBy: 'shared_name', sharedAt: 'shared_at', assignedTo: 'assigned_to', assignedName: 'assigned_name', assignedBy: 'assigned_by_name', assignedAt: 'assigned_at', contacts: 'contact_count', lastContactAt: 'last_contact_at', lastContact: 'last_contact',
-  completedBy: 'completed_name', completedAt: 'completed_at', verifiedBy: 'verified_name', verifiedAt: 'verified_at', verifyRemarks: 'verify_remarks', updatedBy: 'updated_name', updatedAt: 'updated_at' };
+  docsDoneAt: 'docs_done_at', emailOkAt: 'email_ok_at', remind: 'remind', hold: 'on_hold', collectedBy: 'collected_name', collectedById: 'collected_by', collectedAt: 'collected_at', completedBy: 'completed_name', completedAt: 'completed_at', qcBy: 'qc_name', qcAt: 'qc_at', result: 'result', days: 'days', updatedBy: 'updated_name', updatedAt: 'updated_at' };
 const view = w => Object.fromEntries(Object.entries(VIEW).map(([k, col]) => [k, w[col]]));
 
 async function clientOf(c, clientCode) {
@@ -30,6 +35,7 @@ async function createRows(c, rows, common, user) {
   const errors = {}, warns = {}, ready = [], seen = { m: new Map(), e: new Map() };
   for (const [i, r] of rows.entries()) {
     const { f, e } = readFields(r.fields || {});
+    if (common.both) { if (!f.contact) e.contact = 'Enter the contact number'; if (!f.email) e.email ||= 'Enter the email ID'; }
     if (f.contact && seen.m.has(f.contact)) e.contact ||= `Same mobile as candidate ${seen.m.get(f.contact) + 1} above`;
     if (f.email && seen.e.has(f.email)) e.email ||= `Same email as candidate ${seen.e.get(f.email) + 1} above`;
     if (f.contact) seen.m.set(f.contact, i); if (f.email) seen.e.set(f.email, i);
@@ -46,15 +52,15 @@ async function createRows(c, rows, common, user) {
 const madeOut = L => L.map(m => ({ k: m.id, p: m.pos, d: m.doc }));
 
 /* ---------------------------------------------------------------- people, counts, notices */
-workflowRouter.get('/workflow/people', needs(...ANY), wrap(async (req, res) => {
-  const [load] = await pool.query("SELECT assigned_to id, COUNT(*) n FROM wf_candidates WHERE stage IN ('docs','entry') GROUP BY assigned_to"), L = new Map(load.map(r => [r.id, +r.n]));
-  const all = await staffAccess(), out = u => ({ id: u.id, staffId: u.staffId, name: u.name, role: u.role, team: u.team, away: u.away, open: L.get(u.id) || 0, lead: u.acts.has('workflow.assign') });
+workflowRouter.get('/workflow/people', needsOrDesk(...ANY), wrap(async (req, res) => {
+  const L = await workloads();
+  const all = await staffAccess(), out = u => ({ id: u.id, staffId: u.staffId, name: u.name, role: u.role, team: u.team, away: u.away, load: L.get(u.id) || {}, open: ((L.get(u.id) || {}).docs || 0) + ((L.get(u.id) || {}).entry || 0), lead: u.acts.has('workflow.assign') });
   /* managers may do everything; the pickers offer the people whose job it is first */
   const pick = (key, not) => all.filter(u => u.acts.has(key)).sort((a, b) => a.acts.has(not) - b.acts.has(not) || a.name.localeCompare(b.name)).map(out);
-  res.json({ me: req.user.id, leads: pick('workflow.assign', 'roles.manage'), members: pick('workflow.collect', 'workflow.assign') });
+  res.json({ me: req.user.id, leads: pick('workflow.assign', 'roles.manage'), members: pick('workflow.collect', 'workflow.assign'), verifiers: pick('workflow.verify', 'checks.assign'), reviewers: pick('qc.review', 'roles.manage') });
 }));
 
-workflowRouter.get('/workflow/summary', needs(...ANY), wrap(async (req, res) => {
+workflowRouter.get('/workflow/summary', needs(...ANY, 'checks.assign', 'qc.review', 'reports.deliver'), wrap(async (req, res) => {
   const A = await acts(req), me = req.user.id;
   const [rows] = await pool.query('SELECT stage, COUNT(*) n, SUM(assigned_to = ?) mine, SUM(return_reason IS NOT NULL) ret FROM wf_candidates GROUP BY stage', [me]);
   const n = Object.fromEntries(Object.keys(STAGES).map(k => [k, 0])), mine = { ...n }, ret = { ...n };
@@ -64,14 +70,37 @@ workflowRouter.get('/workflow/summary', needs(...ANY), wrap(async (req, res) => 
   const after = +req.query.after || 0, [[mx]] = await pool.query('SELECT COALESCE(MAX(id), 0) id FROM wf_events');
   let news = [];
   if (after) {
-    const w = ['target_user = ?'], p = [after, me, me];
-    if (A.has('workflow.assign')) w.push("(target_user IS NULL AND to_stage = 'tl')", "(target_user IS NULL AND action = 'Email sent to Team Lead')");
-    if (A.has('workflow.verify')) w.push("(target_user IS NULL AND to_stage = 'ops')");
-    if (A.has('workflow.mail')) w.push("(target_user IS NULL AND to_stage = 'crt' AND from_stage IS NOT NULL)");
-    [news] = await pool.query(`SELECT id, cand_id cand, handover_id handover, action, to_stage toStage, note, by_name byName, at FROM wf_events WHERE id > ? AND COALESCE(by_user, 0) <> ? AND (${w.join(' OR ')}) ORDER BY id DESC LIMIT 5`, p);
+    const { sql, p } = newsRules(A, me, req.access.vteams);
+    [news] = await pool.query(`SELECT id, cand_id cand, handover_id handover, check_id \`check\`, target_act act, target_team team, action, to_stage toStage, note, by_name byName, at FROM wf_events WHERE id > ? AND COALESCE(by_user, 0) <> ? AND ${sql} ORDER BY id DESC LIMIT 5`, [after, me, ...p]);
   }
   res.set('Cache-Control', 'no-store');
-  res.json({ stages: STAGES, counts: ownOnly(A) ? mine : n, mine, returned: { ...ret, handovers: +h.n }, lastEvent: +mx.id, news });
+  res.json({ stages: STAGES, counts: ownOnly(A) ? mine : n, mine, returned: { ...ret, handovers: +h.n }, cases: await caseSummary(A, me, req.access.vteams), lastEvent: +mx.id, news });
+}));
+
+/* everything that was for me, newest first (bell) */
+workflowRouter.get('/workflow/updates', needs(...ANY, 'checks.assign', 'qc.review', 'reports.deliver'), wrap(async (req, res) => {
+  const A = await acts(req), { sql, p } = newsRules(A, req.user.id, req.access.vteams);
+  const [rows] = await pool.query(`SELECT id, cand_id cand, handover_id handover, check_id \`check\`, target_act act, target_team team, action, to_stage toStage, note, by_name byName, at FROM wf_events WHERE COALESCE(by_user, 0) <> ? AND ${sql} ORDER BY id DESC LIMIT 60`, [req.user.id, ...p]);
+  res.set('Cache-Control', 'no-store'); res.json({ rows });
+}));
+
+/* ---------------------------------------------------------------- CRT · a new case list (Document Collection → New case list)
+   { client, name, note, fileName, checks, req, rows: [{ fields, dupReason }] } — all rows or none */
+workflowRouter.post('/workflow/tasks', needs('workflow.mail'), wrap(async (req, res) => {
+  const b = req.body || {}, rows = Array.isArray(b.rows) ? b.rows : [], name = txt(b.name, 160);
+  if (!name) fail(400, 'Enter a name for the batch.', { field: 'name' });
+  if (!rows.length) fail(400, 'Upload the candidate list first.');
+  if (rows.length > 300) fail(400, 'Upload at most 300 candidates at a time.');
+  const out = await candidateLock(async c => {
+    const cl = await clientOf(c, b.client);
+    const [[same]] = await c.query("SELECT id FROM wf_tasks WHERE kind = 'collect' AND client_code = ? AND name = ?", [cl.code, name]);
+    if (same) fail(409, `${cl.name} already has a batch named “${name}”.`, { field: 'name' });
+    const [t] = await c.query("INSERT INTO wf_tasks (kind, name, client_code, client_name, note, file_name, created_by, created_name, created_at) VALUES ('collect',?,?,?,?,?,?,?,?)", [name, cl.code, cl.name, txt(b.note, 2000) || null, txt(b.fileName, 255) || null, req.user.id, req.user.name, nowSql()]);
+    const made = await createRows(c, rows.map(r => ({ fields: r.fields, dupReason: r.dupReason, checks: b.checks, req: b.req })), { client: cl.code, clientName: cl.name, batchId: null, source: 'Excel', stage: 'tl', task: t.insertId, quiet: true, both: true }, req.user);
+    await event(c, { action: 'New case list', to: 'tl', note: `${cl.name} · ${name} · ${made.length} candidate${made.length === 1 ? '' : 's'}`, act: 'workflow.assign', user: req.user });
+    return { id: t.insertId, made };
+  });
+  res.json({ ok: true, id: out.id, records: madeOut(out.made) });
 }));
 
 /* ---------------------------------------------------------------- step 1–2 · CRT sends an email to the Team Lead */
@@ -110,11 +139,11 @@ workflowRouter.post('/workflow/handovers', needs('workflow.mail'), wrap(async (r
   res.json({ ok: true, id: out.id, code: code(out.id), records: madeOut(out.made), missing });
 }));
 
-workflowRouter.get('/workflow/handovers', needs('workflow.mail', 'workflow.assign', 'workflow.verify'), wrap(async (req, res) => {
+workflowRouter.get('/workflow/handovers', needsOrDesk('workflow.mail', 'workflow.assign', 'workflow.verify'), wrap(async (req, res) => {
   const w = [], p = [];
   if (['Sent', 'Returned', 'Closed'].includes(req.query.status)) { w.push('status = ?'); p.push(req.query.status); }
   const [rows] = await pool.query(`SELECT id, client_code client, client_name clientName, from_addr fromAddr, from_name fromName, subject, received_at receivedAt, note, status, status_note statusNote, sent_name sentBy, sent_to sentTo, sent_to_name sentToName, sent_at sentAt FROM wf_handovers ${w.length ? `WHERE ${w.join(' AND ')}` : ''} ORDER BY id DESC LIMIT 500`, p);
-  const [n] = await pool.query("SELECT handover_id id, COUNT(*) n, SUM(stage = 'tl') tl, SUM(stage IN ('ops','verified')) done FROM wf_candidates WHERE handover_id IS NOT NULL GROUP BY handover_id"), [f] = await pool.query('SELECT handover_id id, COUNT(*) n FROM wf_handover_files GROUP BY handover_id');
+  const [n] = await pool.query("SELECT handover_id id, COUNT(*) n, SUM(stage = 'tl') tl, SUM(stage IN ('verify','qc','done')) done FROM wf_candidates WHERE handover_id IS NOT NULL GROUP BY handover_id"), [f] = await pool.query('SELECT handover_id id, COUNT(*) n FROM wf_handover_files GROUP BY handover_id');
   const N = new Map(n.map(r => [r.id, r])), F = new Map(f.map(r => [r.id, +r.n]));
   res.json({ rows: rows.map(r => ({ ...r, code: code(r.id), candidates: +(N.get(r.id)?.n || 0), waiting: +(N.get(r.id)?.tl || 0), done: +(N.get(r.id)?.done || 0), files: F.get(r.id) || 0 })) });
 }));
@@ -122,10 +151,10 @@ workflowRouter.get('/workflow/handovers', needs('workflow.mail', 'workflow.assig
 async function handoverFor(req, id) {
   const A = await acts(req), [[h]] = await pool.query('SELECT * FROM wf_handovers WHERE id = ?', [+id]);
   if (!h) fail(404, 'Email not found.');
-  if (ownOnly(A)) { const [[k]] = await pool.query('SELECT COUNT(*) n FROM wf_candidates WHERE handover_id = ? AND assigned_to = ?', [h.id, req.user.id]); if (!+k.n) fail(403, 'This email belongs to a candidate who is not assigned to you.'); }
+  if (ownOnly(A) && !req.access.desk) { const [[k]] = await pool.query('SELECT COUNT(*) n FROM wf_candidates WHERE handover_id = ? AND assigned_to = ?', [h.id, req.user.id]); if (!+k.n) fail(403, 'This email belongs to a candidate who is not assigned to you.'); }
   return h;
 }
-workflowRouter.get('/workflow/handovers/:id', needs(...ANY), wrap(async (req, res) => {
+workflowRouter.get('/workflow/handovers/:id', needsOrDesk(...ANY), wrap(async (req, res) => {
   const h = await handoverFor(req, req.params.id);
   const [files] = await pool.query('SELECT id, file_name name, mime_type mime, size_bytes size, content IS NOT NULL `stored`, error FROM wf_handover_files WHERE handover_id = ? ORDER BY id', [h.id]);
   const [cands] = await pool.query('SELECT * FROM wf_candidates WHERE handover_id = ? ORDER BY cand_id', [h.id]), [ev] = await pool.query('SELECT id, action, note, by_name byName, at FROM wf_events WHERE handover_id = ? AND cand_id IS NULL ORDER BY id DESC', [h.id]);
@@ -133,7 +162,7 @@ workflowRouter.get('/workflow/handovers/:id', needs(...ANY), wrap(async (req, re
   res.json({ handover: { id: h.id, code: code(h.id), client: h.client_code, clientName: h.client_name, fromAddr: h.from_addr, fromName: h.from_name, to: h.to_addrs, cc: h.cc_addrs, subject: h.subject, html: h.body_html, text: h.body_text, receivedAt: h.received_at, note: h.note, status: h.status, statusNote: h.status_note, sentBy: h.sent_name, sentAt: h.sent_at, sentToName: h.sent_to_name },
     files: files.map(f => ({ ...f, stored: !!f.stored })), candidates: cands.map(view), events: ev });
 }));
-workflowRouter.get('/workflow/handovers/:id/files/:file', needs(...ANY), wrap(async (req, res) => {
+workflowRouter.get('/workflow/handovers/:id/files/:file', needsOrDesk(...ANY), wrap(async (req, res) => {
   const h = await handoverFor(req, req.params.id), [[f]] = await pool.query('SELECT * FROM wf_handover_files WHERE id = ? AND handover_id = ?', [+req.params.file, h.id]);
   if (!f || !f.content) fail(404, f?.error || 'Attachment not found.');
   const inline = /^(image\/(png|jpe?g|gif|webp)|application\/pdf)$/i.test(f.mime_type || '');
@@ -183,26 +212,28 @@ workflowRouter.post('/workflow/candidates', needs('workflow.mail', 'workflow.ass
   res.json({ ok: true, record: madeOut(out)[0] });
 }));
 
-/* lists: view = crt · tl · mine · ops · all */
-workflowRouter.get('/workflow/candidates', needs(...ANY), wrap(async (req, res) => {
+/* lists: view = crt · tl · mine · all */
+workflowRouter.get('/workflow/candidates', needsOrDesk(...ANY), wrap(async (req, res) => {
   const A = await acts(req), v = String(req.query.view || 'all'), w = [], p = [];
-  if (ownOnly(A) || v === 'mine') { w.push('assigned_to = ?'); p.push(req.user.id); }
-  if (v === 'crt') w.push("(stage = 'crt' OR source IN ('CRT','Email'))"); if (v === 'tl') w.push("stage IN ('tl','docs','entry')"); if (v === 'ops') w.push("stage IN ('ops','verified')");
+  if ((ownOnly(A) && !(v === 'tl' && req.access.desk)) || v === 'mine') { w.push('(assigned_to = ? OR collected_by = ? OR completed_by = ?)'); p.push(req.user.id, req.user.id, req.user.id); }
+  if (v === 'crt') w.push("(stage = 'crt' OR source IN ('CRT','Email','Excel'))"); if (v === 'tl') w.push("stage IN ('tl','docs','collected','entry')");
   if (STAGES[req.query.stage]) { w.push('stage = ?'); p.push(req.query.stage); }
   const [rows] = await pool.query(`SELECT * FROM wf_candidates ${w.length ? `WHERE ${w.join(' AND ')}` : ''} ORDER BY updated_at DESC, cand_id DESC LIMIT 2000`, p);
   const ids = rows.map(r => r.cand_id), D = new Map();
   if (ids.length) { const [d] = await pool.query("SELECT cand_id id, COUNT(*) n, SUM(status IN ('Received','Not needed')) done FROM wf_documents WHERE cand_id IN (?) GROUP BY cand_id", [ids]); d.forEach(x => D.set(x.id, x)); }
+  const [T] = await pool.query('SELECT id, name FROM wf_tasks'), tasks = new Map(T.map(t => [t.id, t.name])), live = rows.filter(r => r.stage === 'docs').map(r => r.cand_id), K = new Map();
+  if (live.length) { await latestLink('-'); const [l] = await pool.query('SELECT l.* FROM upload_links l JOIN (SELECT MAX(id) id FROM upload_links WHERE cand_id IN (?) GROUP BY cand_id) x ON x.id = l.id', [live]); for (const x of l) K.set(x.cand_id, await publicLinkView(x)); }
   res.set('Cache-Control', 'no-store');
-  res.json({ rows: rows.map(r => ({ ...view(r), docs: +(D.get(r.cand_id)?.n || 0), docsDone: +(D.get(r.cand_id)?.done || 0) })) });
+  res.json({ rows: rows.map(r => ({ ...view(r), task: tasks.get(r.task_id) || '', entryTask: tasks.get(r.entry_task_id) || '', link: K.get(r.cand_id) || null, docs: +(D.get(r.cand_id)?.n || 0), docsDone: +(D.get(r.cand_id)?.done || 0) })) });
 }));
 
 async function candFor(req, id) {
   const A = await acts(req), [[w]] = await pool.query('SELECT * FROM wf_candidates WHERE cand_id = ?', [String(id)]);
   if (!w) fail(404, 'This candidate is not in the workflow.');
-  if (ownOnly(A) && w.assigned_to !== req.user.id) fail(403, 'This candidate is not assigned to you.');
+  if (ownOnly(A) && ![w.assigned_to, w.collected_by, w.completed_by].includes(req.user.id) && !(req.access.desk && DESK_STAGES.includes(w.stage))) fail(403, 'This candidate is not assigned to you.');
   return w;
 }
-workflowRouter.get('/workflow/candidates/:id', needs(...ANY), wrap(async (req, res) => {
+workflowRouter.get('/workflow/candidates/:id', needsOrDesk(...ANY), wrap(async (req, res) => {
   const w = await candFor(req, req.params.id), id = w.cand_id;
   const [[r]] = await pool.query('SELECT pos, doc FROM candidates WHERE rec_key = ? AND deleted = 0', [id]);
   if (!r) fail(404, 'The candidate record no longer exists.');
@@ -211,18 +242,21 @@ workflowRouter.get('/workflow/candidates/:id', needs(...ANY), wrap(async (req, r
   const [events] = await pool.query('SELECT id, action, from_stage fromStage, to_stage toStage, note, by_name byName, at FROM wf_events WHERE cand_id = ? ORDER BY id DESC LIMIT 500', [id]);
   const d = parse(r.doc), left = await openItems(pool, w), A = await acts(req);
   const [[fd]] = await pool.query("SELECT doc FROM collection_docs WHERE name = 'FORM_DATA'"), all = parse(fd?.doc) || {}, forms = Object.fromEntries(Object.entries(all).filter(([k]) => k.startsWith(`${id}:`)));
-  const mine = w.assigned_to === req.user.id, work = ['docs', 'entry'].includes(w.stage);
+  const mine = w.assigned_to === req.user.id, work = ['docs', 'entry'].includes(w.stage), l = w.stage === 'docs' ? await latestLink(id) : null, mayWork = work && (mine || A.has('workflow.assign'));
+  const [T] = await pool.query('SELECT id, name FROM wf_tasks WHERE id IN (?, ?)', [w.task_id || 0, w.entry_task_id || 0]), tn = i => (T.find(t => t.id === i) || {}).name || '';
+  const [queries] = await pool.query('SELECT id, check_id checkId, kind, body, status, raised_name raisedBy, raised_at raisedAt, answer FROM wf_queries WHERE cand_id = ? ORDER BY id DESC', [id]);
+  const [checks] = await pool.query('SELECT id, label, team, stage, result, assigned_name assignedName, days FROM wf_checks WHERE cand_id = ? ORDER BY id', [id]);
   res.set('Cache-Control', 'no-store');
-  res.json({ cand: view(w), fields: typedFields(d), record: { k: id, p: r.pos, d }, docs, files, events, left, forms,
-    can: { files: !(await fileGuard(id, req.user, A)), edit: (w.stage === 'crt' && A.has('workflow.mail')) || A.has('workflow.assign') || (work && mine && A.has('workflow.collect')) || (w.stage === 'ops' && A.has('workflow.verify')), share: w.stage === 'crt' && A.has('workflow.mail'),
-      assign: A.has('workflow.assign') && ['tl', 'docs', 'entry'].includes(w.stage), waive: A.has('workflow.assign') && ['tl', 'docs', 'entry'].includes(w.stage), collect: work && (mine || A.has('workflow.assign')), complete: work && (mine || A.has('workflow.assign')), returnCrt: w.stage === 'tl' && A.has('workflow.assign'), verify: w.stage === 'ops' && A.has('workflow.verify') } });
+  res.json({ cand: { ...view(w), task: tn(w.task_id), entryTask: tn(w.entry_task_id) }, link: l ? await publicLinkView(l) : null, url: l && mayWork ? linkUrl(l) : '', queries, checks, fields: typedFields(d), record: { k: id, p: r.pos, d }, docs, files, events, left, forms,
+    can: { files: !(await fileGuard(id, req.user, A)), edit: (w.stage === 'crt' && A.has('workflow.mail')) || A.has('workflow.assign') || (work && mine && A.has('workflow.collect')), share: w.stage === 'crt' && A.has('workflow.mail'),
+      assign: A.has('workflow.assign') && ['tl', 'docs', 'collected', 'entry'].includes(w.stage), waive: A.has('workflow.assign') && ['tl', 'docs', 'collected'].includes(w.stage), collect: mayWork, submitDocs: w.stage === 'docs' && mayWork, complete: w.stage === 'entry' && mayWork, returnCrt: w.stage === 'tl' && A.has('workflow.assign'), returnDocs: w.stage === 'collected' && A.has('workflow.assign'), query: mayWork } });
 }));
 
 workflowRouter.put('/workflow/candidates/:id', needs(...ANY), wrap(async (req, res) => {
   const A = await acts(req);
   const d = await candidateLock(async c => {
     const w = await lockCand(c, req.params.id), work = ['docs', 'entry'].includes(w.stage);
-    const ok = A.has('workflow.assign') ? w.stage !== 'verified' : w.stage === 'crt' ? A.has('workflow.mail') : work ? w.assigned_to === req.user.id && A.has('workflow.collect') : w.stage === 'ops' && A.has('workflow.verify');
+    const ok = A.has('workflow.assign') ? !['verify', 'qc', 'done'].includes(w.stage) : w.stage === 'crt' ? A.has('workflow.mail') : work && w.assigned_to === req.user.id && A.has('workflow.collect');
     if (!ok) fail(403, `You can’t change the details while the candidate is “${STAGES[w.stage]}”.`);
     const { f, e } = readFields(req.body?.fields || {});
     if (!Object.keys(e).length) Object.assign(e, (await findDuplicates(c, w.client_code, w.batch_id, f, w.cand_id)).blocks);
@@ -247,25 +281,36 @@ workflowRouter.post('/workflow/share', needs('workflow.mail'), wrap(async (req, 
 }));
 
 /* ---------------------------------------------------------------- step 4 · assigning
+   to: one person or several (the candidates are split between them in turn) · batch: name of the data entry batch, for collected documents
    items: [{ id, checks, req }] — checks / req fill a candidate that was entered before the client had its checks set up */
 workflowRouter.post('/workflow/assign', needs('workflow.assign'), wrap(async (req, res) => {
   const items = (Array.isArray(req.body?.items) ? req.body.items : []).slice(0, 200), note = txt(req.body?.note); if (!items.length) fail(400, 'Choose the candidates.');
-  const to = (await staffAccess()).find(u => u.id === +req.body?.to && u.acts.has('workflow.collect')); if (!to) fail(400, 'Choose a Data Entry member.', { field: 'to' });
+  const ids = [...new Set([].concat(req.body?.to || []).map(Number))], team = (await staffAccess()).filter(u => ids.includes(u.id) && u.acts.has('workflow.collect')).sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id)); if (!team.length) fail(400, 'Choose a Data Entry member.', { field: 'to' });
+  const batch = txt(req.body?.batch, 160);
   await tx(async c => {
-    for (const x of items) {
+    let entryTask = null;
+    const [ready] = await c.query("SELECT client_code, client_name FROM wf_candidates WHERE stage = 'collected' AND cand_id IN (?)", [items.map(x => String(x.id))]);
+    if (ready.length) {
+      if (!batch) fail(400, 'Enter a name for the data entry batch.', { field: 'batch' });
+      if (new Set(ready.map(r => r.client_code)).size > 1) fail(400, 'A data entry batch has candidates of one customer. Select one customer at a time.');
+      const [t] = await c.query("INSERT INTO wf_tasks (kind, name, client_code, client_name, note, created_by, created_name, created_at) VALUES ('entry',?,?,?,?,?,?,?)", [batch, ready[0].client_code, ready[0].client_name, note || null, req.user.id, req.user.name, nowSql()]); entryTask = t.insertId;
+    }
+    for (const [i, x] of items.entries()) {
+      const to = team[i % team.length];
       const w = await lockCand(c, String(x.id));
-      if (!['tl', 'docs', 'entry'].includes(w.stage)) fail(409, `${w.name} can’t be assigned: “${STAGES[w.stage]}”.`);
+      if (!['tl', 'docs', 'collected', 'entry'].includes(w.stage)) fail(409, `${w.name} can’t be assigned: “${STAGES[w.stage]}”.`);
       if (w.assigned_to === to.id) continue;
       const [[r]] = await c.query('SELECT doc FROM candidates WHERE rec_key = ?', [w.cand_id]), rec = parse(r.doc); let n = (rec.checks || []).length;
       if (!n && Array.isArray(x.checks) && x.checks.length) { const ck = recordChecks(w.cand_id, x.checks.map(k => ({ ...k, tatd: +k.tatd || 10 })), new Date()); n = ck.length; await patchRecord(c, w.cand_id, d => { d.checks = ck; d.total = n; d.deChecks = ck.map(k => k.form); }); await setRequired(c, w.cand_id, cleanReq(x.req), req.user); }
       if (!n) fail(409, `${w.client_name || w.client_code} has no checks set up, so nothing can be collected for ${w.name}. Assign the client’s checks in User Management → Client Master → Assigned checks first.`, { code: 'nochecks' });
-      const was = w.assigned_name, first = w.stage === 'tl';
-      await move(c, w, first ? 'docs' : w.stage, { user: req.user, action: was ? 'Reassigned' : 'Assigned to Data Entry', note: [was ? `${was} → ${to.name}` : to.name, note].filter(Boolean).join(' · '), target: to.id === req.user.id ? null : to.id,
-        set: { assigned_to: to.id, assigned_name: to.name, assigned_by: req.user.id, assigned_by_name: req.user.name, assigned_at: nowSql(), return_reason: null, returned_by: null }, record: d => { d.de = to.name; } });
+      const was = w.assigned_name, goal = { tl: 'docs', collected: 'entry' }[w.stage] || w.stage, why = goal === 'docs' ? 'Document collection' : 'Data entry';
+      if (w.on_hold) fail(409, `${w.name} has an open insufficiency. Resume the case first.`);
+      await move(c, w, goal, { user: req.user, action: was ? `Reassigned for ${why.toLowerCase()}` : `New case: ${why}`, note: [w.name, was ? `${was} → ${to.name}` : to.name, w.stage === 'collected' && batch, note].filter(Boolean).join(' · '), target: to.id === req.user.id ? null : to.id,
+        set: { assigned_to: to.id, assigned_name: to.name, assigned_by: req.user.id, assigned_by_name: req.user.name, assigned_at: nowSql(), return_reason: null, returned_by: null, ...(w.stage === 'collected' ? { entry_task_id: entryTask } : {}) }, record: d => { d.de = to.name; } });
       await refreshDocs(c, w, req.user);
     }
   });
-  res.json({ ok: true, n: items.length, to: to.name });
+  res.json({ ok: true, n: items.length, to: team.map(u => u.name).join(', ') });
 }));
 
 /* ---------------------------------------------------------------- step 5 · documents */
@@ -276,6 +321,59 @@ workflowRouter.post('/workflow/candidates/:id/contact', needs('workflow.collect'
     await event(c, { cand: w.cand_id, action: `Candidate contacted (${how})`, note: [result, note].filter(Boolean).join(' · '), user: req.user }); });
   res.json({ ok: true });
 }));
+/* the collector's steps: confirm the email, send (or resend) the upload link, daily reminder on/off, submit to the Team Lead */
+const withMe = async (c, req, stage) => { const w = await lockCand(c, req.params.id), A = await acts(req); if (w.stage !== stage) fail(409, `This candidate is “${STAGES[w.stage]}”.`); if (w.assigned_to !== req.user.id && !A.has('workflow.assign')) fail(403, 'This candidate is not with you.'); return w; };
+workflowRouter.post('/workflow/candidates/:id/email', needs('workflow.collect', 'workflow.assign'), wrap(async (req, res) => {
+  const email = txt(req.body?.email, 120).toLowerCase(); if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) fail(400, 'Enter a valid email address.', { field: 'email' });
+  const d = await candidateLock(async c => {
+    const w = await withMe(c, req, 'docs'), was = w.email || ''; let doc = null;
+    if (was !== email) {
+      const [[r]] = await c.query('SELECT doc FROM candidates WHERE rec_key = ?', [w.cand_id]), f = { ...typedFields(parse(r.doc)), email }, no = (await findDuplicates(c, w.client_code, w.batch_id, f, w.cand_id)).blocks.email; if (no) fail(409, no, { field: 'email' });
+      doc = await patchRecord(c, w.cand_id, x => { x.email = email; });
+    }
+    await c.query('UPDATE wf_candidates SET email = ?, email_ok_at = ?, updated_by = ?, updated_name = ?, updated_at = ? WHERE cand_id = ?', [email, nowSql(), req.user.id, req.user.name, nowSql(), w.cand_id]);
+    await event(c, { cand: w.cand_id, action: 'Email confirmed', note: was && was !== email ? `${was} → ${email}` : email, user: req.user });
+    return doc;
+  });
+  res.json({ ok: true, record: d ? { k: d.id, d } : null });
+}));
+workflowRouter.post('/workflow/candidates/:id/link', needs('workflow.collect', 'workflow.assign'), wrap(async (req, res) => {
+  const w = await tx(c => withMe(c, req, 'docs')); if (w.on_hold) fail(409, 'This case has an open insufficiency.'); if (!w.email) fail(400, 'Confirm the candidate’s email first.');
+  const old = await latestLink(w.cand_id), live = old && !old.revoked_at && new Date(`${String(old.expires_at).replace(' ', 'T')}Z`) > new Date(), again = live && linkUrl(old) && !req.body?.fresh;
+  let id = again ? old.id : 0, url = again ? linkUrl(old) : '';
+  if (!again) {
+    const [docs] = await pool.query("SELECT doc_key, doc_name, checks FROM wf_documents WHERE cand_id = ? AND status <> 'Not needed' ORDER BY doc_name", [w.cand_id]); if (!docs.length) fail(400, 'This candidate has no documents to collect.');
+    const l = await createLink(req, { cand: w.cand_id, name: w.name, client: w.client_code, clientName: w.client_name, batch: '', days: req.body?.days, docs: docs.map(d => ({ key: d.doc_key, doc: d.doc_name, checks: String(d.checks || '').split(', ').filter(Boolean) })) }); id = l.id; url = l.url;
+  }
+  const r = req.body?.mail === false ? { ok: true, skipped: true } : await sendLinkMail(req.user.id, { id, url }, w, old && again && old.sent_at ? 'again' : 'first');
+  await event(pool, { cand: w.cand_id, action: r.skipped ? 'Upload link created' : r.ok ? (again && old.sent_at ? 'Upload link sent again' : 'Upload link sent') : 'Upload link not sent', note: r.ok ? w.email : r.error, user: req.user });
+  res.json({ ok: true, sent: !!r.ok && !r.skipped, error: r.error || '', url, link: await publicLinkView(await latestLink(w.cand_id)) });
+}));
+workflowRouter.put('/workflow/candidates/:id/remind', needs('workflow.collect', 'workflow.assign'), wrap(async (req, res) => {
+  const on = !!req.body?.on; await tx(async c => { const w = await withMe(c, req, 'docs'); await c.query('UPDATE wf_candidates SET remind = ? WHERE cand_id = ?', [on ? 1 : 0, w.cand_id]); await event(c, { cand: w.cand_id, action: on ? 'Daily reminder switched on' : 'Daily reminder switched off', user: req.user }); });
+  res.json({ ok: true });
+}));
+workflowRouter.post('/workflow/candidates/:id/submit-docs', needs('workflow.collect', 'workflow.assign'), wrap(async (req, res) => {
+  const keys = new Set((Array.isArray(req.body?.keys) ? req.body.keys : []).map(String));
+  await tx(async c => {
+    const w = await withMe(c, req, 'docs'); if (w.on_hold) fail(409, 'This case has an open insufficiency. It can go on when the Team Lead resumes it.');
+    const { docs } = await refreshDocs(c, w, req.user), need = docs.filter(d => d.status !== 'Not needed'), miss = need.filter(d => d.status !== 'Received');
+    if (miss.length) fail(409, `Still missing: ${miss.map(d => d.doc_name).join(', ')}. Collect them, or ask the Team Lead to mark them as not needed.`);
+    const un = need.filter(d => !keys.has(d.doc_key)); if (un.length) fail(400, `Check and tick every document first: ${un.map(d => d.doc_name).join(', ')}.`);
+    await move(c, w, 'collected', { user: req.user, action: 'Documents submitted to the Team Lead', note: `${w.name} · ${w.client_name || w.client_code} · ${need.length} documents`, act: 'workflow.assign', set: { collected_by: w.assigned_to, collected_name: w.assigned_name, collected_at: nowSql(), assigned_to: null, assigned_name: null, assigned_at: null, return_reason: null, returned_by: null } });
+  });
+  res.json({ ok: true });
+}));
+/* a check of the package that this person doesn't have (one employer only, no second degree …) */
+workflowRouter.post('/workflow/candidates/:id/skip-check', needs('workflow.collect', 'workflow.assign'), wrap(async (req, res) => {
+  const form = txt(req.body?.form, 40), why = txt(req.body?.reason, 500); if (why.length < 3) fail(400, 'Say why this check does not apply.', { field: 'reason' });
+  const d = await tx(async c => {
+    const w = await withMe(c, req, 'entry');
+    const doc = await patchRecord(c, w.cand_id, x => { const L = (x.checks || []).filter(k => k.form !== form); if (L.length === (x.checks || []).length) fail(404, 'This check is not on the candidate.'); if (!L.length) fail(400, 'A case needs at least one check.'); x.checks = L; x.total = L.length; x.deChecks = (x.deChecks || []).filter(k => k !== form); });
+    await event(c, { cand: w.cand_id, action: 'Check not applicable', note: `${txt(req.body?.label, 80) || form.replace(/_/g, ' ')} · ${why}`, user: req.user }); return doc;
+  });
+  res.json({ ok: true, record: { k: d.id, d } });
+}));
 workflowRouter.put('/workflow/candidates/:id/documents/:key', needs('workflow.collect', 'workflow.assign'), wrap(async (req, res) => {
   const A = await acts(req), st = req.body?.status, remark = txt(req.body?.remark, 500);
   if (!['Pending', 'Requested', 'Not needed'].includes(st)) fail(400, 'Choose a status. “Received” is set when a file is uploaded.');
@@ -283,7 +381,7 @@ workflowRouter.put('/workflow/candidates/:id/documents/:key', needs('workflow.co
   if (st === 'Not needed' && remark.length < 3) fail(400, 'Say why the document is not needed.', { field: 'remark' });
   await tx(async c => {
     const w = await lockCand(c, req.params.id);
-    if (!['tl', 'docs', 'entry'].includes(w.stage) || (w.assigned_to !== req.user.id && !A.has('workflow.assign'))) fail(403, 'This candidate is not with you.');
+    if (!['tl', 'docs', 'collected'].includes(w.stage) || (w.assigned_to !== req.user.id && !A.has('workflow.assign'))) fail(403, 'This candidate is not with you.');
     const [[d]] = await c.query('SELECT * FROM wf_documents WHERE cand_id = ? AND doc_key = ? FOR UPDATE', [w.cand_id, req.params.key]);
     if (!d) fail(404, 'This document is not on the candidate’s list.');
     await c.query('UPDATE wf_documents SET status = ?, remark = ?, updated_by = ?, updated_name = ?, updated_at = ? WHERE cand_id = ? AND doc_key = ?', [st, remark || null, req.user.id, req.user.name, nowSql(), w.cand_id, d.doc_key]);
@@ -309,40 +407,30 @@ workflowRouter.post('/workflow/candidates/:id/documents/:key/from-email', needs(
   res.json({ ok: true });
 }));
 
-/* ---------------------------------------------------------------- step 6–7 · data entry complete → Operations */
+/* ---------------------------------------------------------------- data entry submitted → each check goes to its verification team */
 workflowRouter.post('/workflow/candidates/:id/complete', needs('workflow.collect', 'workflow.assign'), wrap(async (req, res) => {
   const A = await acts(req);
   const d = await tx(async c => {
     const w = await lockCand(c, req.params.id);
-    if (!['docs', 'entry'].includes(w.stage)) fail(409, `This candidate is “${STAGES[w.stage]}”.`);
+    if (w.stage !== 'entry') fail(409, `This candidate is “${STAGES[w.stage]}”.`);
+    if (w.on_hold) fail(409, 'This case has an open insufficiency. It can go on when the Team Lead resumes it.');
     if (w.assigned_to !== req.user.id && !A.has('workflow.assign')) fail(403, `This candidate is assigned to ${w.assigned_name || 'nobody yet'}.`);
     await refreshDocs(c, w, req.user);
     const left = await openItems(c, w), n = left.details.length + left.documents.length + left.checks.length;
-    if (n || w.stage !== 'entry') fail(409, 'The candidate can’t go to Operations yet: some documents, details or check forms are still open.', { code: 'incomplete', left });
+    if (n) fail(409, 'The case can’t be submitted yet: some documents, details or check forms are still open.', { code: 'incomplete', left });
     const at = nowSql();
-    await move(c, w, 'ops', { user: req.user, action: 'Data entry completed · sent to Operations', note: txt(req.body?.note), set: { completed_by: req.user.id, completed_name: req.user.name, completed_at: at, return_reason: null, returned_by: null }, record: x => { x.deStatus = 'Entry Completed'; x.docPct = 100; } });
+    await routeChecks(c, w, req.user, { set: { completed_by: req.user.id, completed_name: req.user.name, completed_at: at, return_reason: null, returned_by: null }, record: x => { x.deStatus = 'Entry Completed'; x.docPct = 100; } });
     const [[r]] = await c.query('SELECT doc FROM candidates WHERE rec_key = ?', [w.cand_id]); return parse(r.doc);
   });
   res.json({ ok: true, record: { k: d.id, d } });
 }));
-workflowRouter.post('/workflow/candidates/:id/verify', needs('workflow.verify'), wrap(async (req, res) => {
-  const b = req.body || {}; if (!b.details || !b.documents || !b.checks) fail(400, 'Confirm the details, the documents and the checks first.');
-  const d = await tx(async c => {
-    const w = await lockCand(c, req.params.id); if (w.stage !== 'ops') fail(409, `This candidate is “${STAGES[w.stage]}”.`);
-    if (w.completed_by === req.user.id && !(await acts(req)).has('roles.manage')) fail(403, 'You completed the data entry of this candidate. Someone else in Operations must verify it.');
-    const left = await openItems(c, w); if (left.details.length + left.documents.length + left.checks.length) fail(409, 'Something was removed after data entry. Return the candidate to Data Entry.', { code: 'incomplete', left });
-    await move(c, w, 'verified', { user: req.user, action: 'Verified by Operations', note: [`Details, documents and checks confirmed`, txt(b.remarks)].filter(Boolean).join(' · '), set: { verified_by: req.user.id, verified_name: req.user.name, verified_at: nowSql(), verify_remarks: txt(b.remarks) || null } });
-    const [[r]] = await c.query('SELECT doc FROM candidates WHERE rec_key = ?', [w.cand_id]); return parse(r.doc);
-  });
-  res.json({ ok: true, record: { k: d.id, d } });
-}));
-/* Team Lead → CRT, or Operations → the Data Entry member who did it */
-workflowRouter.post('/workflow/candidates/:id/return', needs('workflow.assign', 'workflow.verify'), wrap(async (req, res) => {
+/* Team Lead → CRT, or → the person who collected the documents */
+workflowRouter.post('/workflow/candidates/:id/return', needs('workflow.assign'), wrap(async (req, res) => {
   const A = await acts(req), why = txt(req.body?.reason, 2000); if (why.length < 3) fail(400, 'Say what must be corrected.', { field: 'reason' });
   await tx(async c => {
     const w = await lockCand(c, req.params.id), set = { return_reason: why, returned_by: req.user.name };
     if (w.stage === 'tl' && A.has('workflow.assign')) await move(c, w, 'crt', { user: req.user, action: 'Returned to CRT', note: why, target: w.shared_by, set });
-    else if (w.stage === 'ops' && A.has('workflow.verify')) { await move(c, w, 'entry', { user: req.user, action: 'Returned to Data Entry', note: why, target: w.assigned_to, set: { ...set, completed_by: null, completed_name: null, completed_at: null }, record: d => { d.deStatus = 'Entry Pending'; } }); await refreshDocs(c, w, req.user); }
+    else if (w.stage === 'collected' && A.has('workflow.assign')) await move(c, w, 'docs', { user: req.user, action: 'Returned for document collection', note: `${w.name} · ${why}`, target: w.collected_by, set: { ...set, assigned_to: w.collected_by, assigned_name: w.collected_name, assigned_at: nowSql(), collected_by: null, collected_name: null, collected_at: null } });
     else fail(409, `A candidate who is “${STAGES[w.stage]}” can’t be returned from here.`);
   });
   res.json({ ok: true });

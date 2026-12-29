@@ -19,7 +19,8 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { pool } from '../db.js';
-import { filesChanged } from '../workflow.js';
+import { filesChanged, event } from '../workflow.js';
+import { seal, open } from '../zoho.js';
 
 export const uploadLinksRouter = Router();      // behind requireAuth
 export const uploadPublicRouter = Router();     // no sign-in
@@ -45,6 +46,9 @@ export function ensureUploadTables() {
     await pool.query(`CREATE TABLE IF NOT EXISTS upload_link_files (
       link_id INT UNSIGNED NOT NULL, doc_id INT UNSIGNED NOT NULL, PRIMARY KEY (link_id, doc_id), KEY ix_ulf_doc (doc_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+    /* the address, encrypted, so the same link can be sent again by a person or by the daily reminder */
+    const [have] = await pool.query('SHOW COLUMNS FROM upload_links'), names = new Set(have.map(r => r.Field));
+    for (const [n, d] of [['url_enc', 'TEXT NULL'], ['reminders', 'INT UNSIGNED NOT NULL DEFAULT 0'], ['reminded_at', 'DATETIME NULL'], ['remind_error', 'VARCHAR(500) NULL']]) if (!names.has(n)) await pool.query(`ALTER TABLE upload_links ADD COLUMN ${n} ${d}`);
   })().catch(e => { ready = null; throw e; });
   return ready;
 }
@@ -67,11 +71,13 @@ async function uploadedKeys(candId, keys) {
   const [rows] = await pool.query('SELECT check_key k, COUNT(*) n FROM documents WHERE cand_id = ? AND check_key IN (?) GROUP BY check_key', [candId, keys]);
   return new Map(rows.map(r => [r.k, +r.n]));
 }
-async function publicLinkView(l) {
+export const linkUrl = l => { try { return l && l.url_enc ? open(l.url_enc) : ''; } catch { return ''; } };
+export async function latestLink(cand) { await ensureUploadTables(); const [[l]] = await pool.query('SELECT * FROM upload_links WHERE cand_id = ? ORDER BY id DESC LIMIT 1', [cand]); return l || null; }
+export async function publicLinkView(l) {
   const docs = parseDocs(l.docs), have = await uploadedKeys(l.cand_id, docs.map(d => d.key));
   return { id: l.id, status: linkStatus(l, docs.length, docs.filter(d => have.get(d.key)).length), createdAt: utc(l.created_at), expiresAt: utc(l.expires_at), sentTo: l.sent_to, sentAt: utc(l.sent_at),
     openedAt: utc(l.opened_at), lastUploadAt: utc(l.last_upload_at), uploads: l.upload_count, submittedAt: utc(l.submitted_at), revokedAt: utc(l.revoked_at),
-    needed: docs.length, done: docs.filter(d => have.get(d.key)).length, batch: l.batch_id, by: l.created_by_name };
+    needed: docs.length, done: docs.filter(d => have.get(d.key)).length, batch: l.batch_id, by: l.created_by_name, reminders: l.reminders || 0, remindedAt: utc(l.reminded_at), remindError: l.remind_error || '', canResend: !!l.url_enc };
 }
 
 /* ---------------------------------------------------------------- staff */
@@ -87,16 +93,21 @@ uploadLinksRouter.post('/upload-links', async (req, res) => {
     .filter(d => KEY_RE.test(d.key) && d.doc);
   if (!docs.length) return res.status(400).json({ error: 'This candidate has no documents to collect.' });
   if (docs.length > 40) return res.status(400).json({ error: 'Too many documents for one link.' });
-  const days = Math.min(30, Math.max(1, parseInt(b.days, 10) || 7));
+  res.json(await createLink(req, { ...b, cand, docs }));
+});
+/** a new link for a candidate; it replaces the active one → { link, url } */
+export async function createLink(req, b) {
+  await ensureUploadTables();
+  const { cand, docs } = b, days = Math.min(30, Math.max(1, parseInt(b.days, 10) || 7));
   const token = crypto.randomBytes(32).toString('base64url');
   await pool.query('UPDATE upload_links SET revoked_at = UTC_TIMESTAMP() WHERE cand_id = ? AND revoked_at IS NULL AND expires_at > UTC_TIMESTAMP()', [cand]);
-  const [r] = await pool.query(`INSERT INTO upload_links (token_hash, cand_id, cand_name, client_code, client_name, batch_id, docs, created_by, created_by_name, created_at, expires_at)
-    VALUES (?,?,?,?,?,?,?,?,?, UTC_TIMESTAMP(), UTC_TIMESTAMP() + INTERVAL ? DAY)`,
+  const [r] = await pool.query(`INSERT INTO upload_links (token_hash, cand_id, cand_name, client_code, client_name, batch_id, docs, created_by, created_by_name, url_enc, created_at, expires_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?, UTC_TIMESTAMP(), UTC_TIMESTAMP() + INTERVAL ? DAY)`,
     [sha(token), cand, String(b.name || '').slice(0, 255), String(b.client || '').slice(0, 40) || null, String(b.clientName || '').slice(0, 255) || null, String(b.batch || '').slice(0, 40) || null,
-      JSON.stringify(docs), req.user.id, req.user.name || null, days]);
+      JSON.stringify(docs), req.user.id, req.user.name || null, seal(`${baseUrl(req)}/u/${token}`), days]);
   const [[l]] = await pool.query('SELECT * FROM upload_links WHERE id = ?', [r.insertId]);
-  res.json({ link: await publicLinkView(l), url: `${baseUrl(req)}/u/${token}` });
-});
+  return { link: await publicLinkView(l), url: `${baseUrl(req)}/u/${token}`, id: l.id };
+}
 uploadLinksRouter.get('/upload-links', async (req, res) => {
   const cand = String(req.query.cand || '').trim();
   /* ?cands=A,B,C → the latest link of each (Document Collection list) */
@@ -154,7 +165,7 @@ uploadPublicRouter.get('/public/upload/:token', async (req, res) => {
 uploadPublicRouter.post('/public/upload/:token/files', async (req, res) => {
   const l = await linkOf(req, res); if (!l) return;
   const [[wf]] = await pool.query('SELECT stage FROM wf_candidates WHERE cand_id = ?', [l.cand_id]);
-  if (wf && ['ops', 'verified'].includes(wf.stage)) return res.status(410).json({ error: 'Your documents are complete and being verified. Contact Voltech if something must be changed.' });
+  if (wf && !['crt', 'tl', 'docs'].includes(wf.stage)) return res.status(410).json({ error: 'Your documents are complete and being verified. Contact Voltech if something must be changed.' });
   if (limited(`link:${l.id}`, 60, 10 * 60e3)) return res.status(429).json({ error: 'Too many uploads in a short time — wait a few minutes.' });
   const { key, name, type, data } = req.body || {};
   const doc = parseDocs(l.docs).find(d => d.key === key);
@@ -192,6 +203,8 @@ uploadPublicRouter.post('/public/upload/:token/submit', async (req, res) => {
   const [[{ n }]] = await pool.query('SELECT COUNT(*) n FROM upload_link_files WHERE link_id = ?', [l.id]);
   if (!n) return res.status(400).json({ error: 'Upload at least one document first.' });
   await pool.query('UPDATE upload_links SET submitted_at = UTC_TIMESTAMP() WHERE id = ?', [l.id]);
+  const [[w]] = await pool.query('SELECT * FROM wf_candidates WHERE cand_id = ?', [l.cand_id]);
+  if (w) await event(pool, { cand: l.cand_id, action: 'Documents submitted by the candidate', note: w.name, target: w.stage === 'docs' ? w.assigned_to : null, act: '-', by: 'Candidate (upload link)' });
   res.json({ ok: true });
 });
 

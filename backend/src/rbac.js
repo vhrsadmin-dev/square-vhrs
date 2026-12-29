@@ -15,6 +15,7 @@
  */
 import { Router } from 'express';
 import { pool, tx } from './db.js';
+import { staffActive } from './collections.js';
 
 /* the screen layouts the app has. Not roles: a role points to one of them (rbac_roles.base). */
 export const PROFILES = [
@@ -27,14 +28,21 @@ const PROFILE_IDS = new Set(PROFILES.map(p => p[0]));
 export const ACTIONS = [
   ['workflow.mail', 'Send emails and candidates to the Team Lead', 'CRT: review client emails, enter candidates, share them with Data Entry.', 'Candidate workflow'],
   ['workflow.assign', 'Assign candidates to Data Entry', 'Team Lead: receive from CRT, assign and reassign, return to CRT, mark a document as not needed.', 'Candidate workflow'],
-  ['workflow.collect', 'Collect documents and complete data entry', 'Data Entry: contact candidates, upload documents, fill the details, hand over to Operations.', 'Candidate workflow'],
-  ['workflow.verify', 'Verify candidates in Operations', 'Operations: check details, documents and checks; accept or return to Data Entry.', 'Candidate workflow'],
+  ['workflow.collect', 'Collect documents and complete data entry', 'Data Entry: contact candidates, send upload links, collect documents, fill the details, submit the case.', 'Candidate workflow'],
+  ['checks.assign', 'Assign checks to the verification team', 'Verification Team Lead: receive the checks of the team, assign them, handle insufficiencies and suggestions.', 'Verification'],
+  ['workflow.verify', 'Verify checks', 'Verification team: contact employers and institutions, send verification emails, record the result.', 'Verification'],
+  ['qc.review', 'Quality control', 'QC: review completed cases, clear them for the report or return a check.', 'Verification'],
+  ['reports.deliver', 'Handle customer queries and reports', 'CRT: email insufficiencies and suggestions to customers, clear them, download and send final reports.', 'Verification'],
   ['clients.manage', 'Add and edit clients', 'Create clients, contacts, agreements, packages and rates in Client Master.', 'Administration'],
   ['users.manage', 'Manage users', 'Add and edit staff, reset passwords.', 'Administration'],
   ['roles.manage', 'Manage roles and permissions', 'Create roles and change what each role and each person can open and do.', 'Administration'],
   ['teams.temp', 'Temporary team changes', 'Move a person to another team for set dates; their own team comes back automatically.', 'Administration'],
 ];
 const ACTION_KEYS = new Set(ACTIONS.map(a => a[0]));
+/* the verification teams a person works in, from the name of their team; [] = the name says nothing, so all of them */
+export const TEAMS = { address: 'Address', employment: 'Employment', education: 'Education', checks: 'Criminal / ID' };
+/* no team in the name = all of them; a Data Entry, CRT or QC team has none ('-') */
+export const verifyTeams = team => { const t = String(team || '').toLowerCase(); const L = [/address|field visit/.test(t) && 'address', /employ/.test(t) && 'employment', /educat/.test(t) && 'education', /criminal|court|police|identity|\bid\b|\bchecks?\b/.test(t) && 'checks'].filter(Boolean); return L.length || !/data ?entry|document|\bcrt\b|client relation|\bqc\b|quality/.test(t) ? L : ['-']; };
 const actionList = () => ACTIONS.map(([key, label, desc, group]) => ({ key, label, desc, group }));
 
 const parse = v => { try { return typeof v === 'string' ? JSON.parse(v) : v; } catch { return null; } };
@@ -60,15 +68,36 @@ const resolve = (user, label, own, roles) => {
   return { role, grants, denies, acts };
 };
 
+/* the page Team Candidates (id "wf-lead", kept from when it was the Team Lead Desk so saved permissions stay valid) */
+export const DESK = 'wf-lead';
+const teamKey = t => String(t || '').trim().replace(/\s+/g, ' ').toLowerCase();
+/** Team Candidates is for the whole team, not only its lead: people in the Data Entry team, people in the same team as a
+    Team Lead who assigns candidates, and anybody who has a candidate in Data Entry now. The team is the one the person is in today
+    (temporary team changes count). Removing the page from one person (their own access) still wins. */
+async function inDeskTeam(user, team, role, roles, conn) {
+  if (role.client || /^client/.test(user.role_id)) return false;
+  if (role.base === 'dataentry' || /\bdata\s*entry\b/.test(teamKey(team))) return true;
+  if (teamKey(team)) {
+    const leads = roles.filter(r => r.base === 'teamlead' && r.actions.includes('workflow.assign')).map(r => r.name);
+    const [L] = leads.length ? await conn.query('SELECT doc FROM staff WHERE deleted = 0 AND role IN (?)', [leads]) : [[]];
+    if (L.some(l => { const d = parse(l.doc) || {}; return teamKey(d.team) === teamKey(team) && staffActive(d.status); })) return true;
+  }
+  const [[w]] = await conn.query("SELECT EXISTS(SELECT 1 FROM wf_candidates WHERE stage IN ('docs','entry') AND assigned_to = ?) n", [user.id]);
+  return !!+w.n;
+}
+
 /** what this signed-in person may open and do */
 export async function accessFor(user, conn = pool) {
-  let label = '';
-  if (user.staff_id) { const [[s]] = await conn.query('SELECT doc FROM staff WHERE rec_key = ? AND deleted = 0', [user.staff_id]); label = (s && parse(s.doc) || {}).role || ''; }
+  let label = '', team = '';
+  if (user.staff_id) { const [[s]] = await conn.query('SELECT doc FROM staff WHERE rec_key = ? AND deleted = 0', [user.staff_id]), d = s && parse(s.doc) || {}; label = d.role || ''; team = d.team || ''; }
   const roles = await allRoles(conn);
   const [[a]] = await conn.query('SELECT grants, denies FROM rbac_user_access WHERE user_id = ?', [user.id]);
   const { role, grants, denies, acts } = resolve(user, label, a, roles);
+  const desk = !denies.includes(DESK) && (role.pages.includes(DESK) || grants.includes(DESK) || await inDeskTeam(user, team, role, roles, conn));
   return {
-    roleId: role.id, roleName: role.name, base: role.base, pages: role.pages, grants, denies, actions: [...acts],
+    vteams: verifyTeams(team),                // verification teams (empty = all)
+    desk,                                     // may open Team Candidates; assigning still needs workflow.assign
+    roleId: role.id, roleName: role.name, base: role.base, pages: desk ? [...new Set([...role.pages, DESK])] : role.pages, grants, denies, actions: [...acts],
     tz: process.env.APP_TZ || 'Asia/Kolkata',
     roles: roles.map(r => ({ id: r.id, name: r.name, base: r.base, client: r.client, pages: acts.has('roles.manage') ? r.pages : undefined })),
     profiles: PROFILES.map(([id, name]) => ({ id, name })), catalog: { actions: actionList() },
@@ -93,6 +122,12 @@ const denied = keys => { const a = ACTIONS.filter(x => keys.includes(x[0])).map(
 export const needs = (...keys) => async (req, res, next) => {
   try { for (const k of keys) if (await can(req, k)) return next(); } catch (e) { return next(e); }
   res.status(403).json(denied(keys));
+};
+
+/** the same, and also everybody who may open Team Candidates (reading only) */
+export const needsOrDesk = (...keys) => {
+  const strict = needs(...keys);
+  return async (req, res, next) => { try { if (!req.access) req.access = await accessFor(req.user); if (req.access.desk) return next(); } catch (e) { return next(e); } return strict(req, res, next); };
 };
 
 /* somebody must always be able to open Roles & Permissions and Users: refuse a change that locks everyone out */

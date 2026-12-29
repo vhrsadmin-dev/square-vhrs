@@ -7,6 +7,7 @@ import { accessFor, allRoles, can } from '../rbac.js';
 import { clientStore } from './clients.js';
 import { event } from '../workflow.js';
 import { TEMP_FIELDS } from '../teamtemp.js';
+import { checkStaff } from '../staff.js';
 
 export const dataRouter = Router();
 
@@ -35,6 +36,8 @@ dataRouter.get('/bootstrap', async (req, res) => {
     if (rows.length) seeded = true;
     records[name] = rows.map(r => (r.deleted ? { k: r.rec_key, del: 1 } : { k: r.rec_key, p: r.pos, d: JSON.parse(r.doc) }));
   }
+  /* client portal accounts don't get the staff's employee details */
+  if (/^client/.test(req.user.role_id)) for (const r of records.USERS) if (r.d) for (const k of ['emp_code', 'emp_mobile_number', 'emp_designation']) delete r.d[k];
   const [docRows] = await pool.query('SELECT name, doc FROM collection_docs');
   const docs = Object.fromEntries(docRows.filter(r => DOCS.includes(r.name)).map(r => [r.name, JSON.parse(r.doc)]));
 
@@ -52,10 +55,10 @@ const LOGS = { AUDIT: 5000, NOTIFS: 500 };
 
 /* a candidate in the workflow (src/workflow.js): the stage, its status and the documents are the server's. A browser with an
    older copy of the record (other rev) can't write old details back either. */
-const WF_KEYS = ['de', 'wfStage', 'rev', 'docCol', 'docPct'], WF_OPEN = ['status', 'group', 'checks', 'total', 'deChecks'];
+const WF_KEYS = ['de', 'exec', 'result', 'done', 'wfStage', 'rev', 'docCol', 'docPct'], WF_OPEN = ['status', 'group', 'checks', 'total', 'deChecks'];
 const WF_DETAILS = ['name', 'first', 'last', 'mobile', 'email', 'dob', 'dobIso', 'age', 'gender', 'father', 'empCode', 'ref', 'city', 'address', 'remarks', 'deStatus'];
-function keepWorkflow(now, was, stage) {
-  const old = (+now.rev || 0) !== (+was.rev || 0), out = { ...now }, keep = [...WF_KEYS, ...(stage !== 'verified' || old ? WF_OPEN : []), ...(old ? WF_DETAILS : [])];
+function keepWorkflow(now, was) {
+  const old = (+now.rev || 0) !== (+was.rev || 0), out = { ...now }, keep = [...WF_KEYS, ...WF_OPEN, ...(old ? WF_DETAILS : [])];
   keep.forEach(k => { if (was[k] === undefined) delete out[k]; else out[k] = was[k]; });
   return out;
 }
@@ -94,6 +97,10 @@ dataRouter.post('/sync', async (req, res) => {
       if (r.d && was.get(String(r.k)) !== r.d.role && role && role.actions.some(a => !acts.has(a))) return res.status(403).json({ error: `You can’t give the role “${role.name}”: it may do more than your own role.` }); }
   }
 
+  /* employee details: tidy, valid, and one employee code per person */
+  const people = records.filter(r => r.c === 'USERS' && !r.del && r.d && acts.has('users.manage'));
+  if (people.length) { const bad = await checkStaff(pool, people); if (bad) return res.status(409).json({ error: bad }); }
+
   const provisioned = await tx(async conn => {
     for (const [k, v] of sets) {
       await conn.query('INSERT INTO kv_store (scope, k, v, updated_by) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE v = VALUES(v), updated_by = VALUES(updated_by)', [kvScope(k, uid), k, v, uid]);
@@ -112,7 +119,7 @@ dataRouter.post('/sync', async (req, res) => {
       if (r.c === 'CANDS') {
         const [[w]] = await conn.query('SELECT stage FROM wf_candidates WHERE cand_id = ?', [k]);
         if (w && r.del) { skipped.push(`CANDS/${k}`); continue; }
-        if (w) { const [[cur]] = await conn.query('SELECT doc FROM candidates WHERE rec_key = ? FOR UPDATE', [k]); if (cur) r.d = keepWorkflow(r.d, JSON.parse(cur.doc), w.stage); }
+        if (w) { const [[cur]] = await conn.query('SELECT doc FROM candidates WHERE rec_key = ? FOR UPDATE', [k]); if (cur) r.d = keepWorkflow(r.d, JSON.parse(cur.doc)); }
       }
       if (r.del) {
         await conn.query(`INSERT INTO \`${t}\` (rec_key, pos, doc, deleted, updated_by) VALUES (?, 0, '{}', 1, ?) ON DUPLICATE KEY UPDATE deleted = 1, doc = '{}', updated_by = VALUES(updated_by)`, [k, uid]);
@@ -131,7 +138,7 @@ dataRouter.post('/sync', async (req, res) => {
           if (d.c === 'FORM_DATA') {
             /* check forms of a candidate in the workflow: by the person it is with, until it is handed over */
             const id = k.slice(0, k.indexOf(':')), [[w]] = await conn.query('SELECT stage, assigned_to FROM wf_candidates WHERE cand_id = ?', [id]);
-            if (w && !((['docs', 'entry'].includes(w.stage) && w.assigned_to === uid) || acts.has('workflow.assign') || (['ops', 'verified'].includes(w.stage) && acts.has('workflow.verify')))) { skipped.push(`FORM_DATA/${k}`); continue; }
+            if (w && !((['docs', 'entry'].includes(w.stage) && w.assigned_to === uid) || (['tl', 'docs', 'collected', 'entry'].includes(w.stage) && acts.has('workflow.assign')) || (w.stage === 'verify' && acts.has('checks.assign')))) { skipped.push(`FORM_DATA/${k}`); continue; }
             if (w) await event(conn, { cand: id, action: all[k] ? 'Check form updated' : 'Check form saved', note: k.slice(id.length + 1).replace(/_/g, ' '), user: req.user });
           }
           all[k] = v;

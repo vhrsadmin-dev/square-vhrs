@@ -7,6 +7,8 @@
  * New tables are not joined to the older ones on text columns: an older install may have been created with another
  * collation (MySQL 8 default utf8mb4_0900_ai_ci), and MySQL refuses such joins ("Illegal mix of collations").
  */
+import { move } from './workflow.js';
+import { routeChecks } from './casework.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,11 +22,17 @@ const j = v => { try { return JSON.parse(v); } catch { return null; } };
 /* the workflow's pages and permissions, by screen profile — given to roles that existed before the workflow */
 export const WF_PAGES = {
   superadmin: ['wf-crt', 'wf-lead', 'wf-mine', 'wf-ops', 'wf-track'], manager: ['wf-crt', 'wf-lead', 'wf-mine', 'wf-ops', 'wf-track'], teamlead: ['wf-lead', 'wf-mine', 'wf-track'],
-  crt: ['wf-crt', 'wf-track'], dataentry: ['wf-mine'], executive: ['wf-ops'], qc: [], clientadmin: [], clientuser: [],
+  crt: ['wf-crt', 'wf-track'], dataentry: ['wf-lead', 'wf-mine'], executive: ['wf-ops'], qc: [], clientadmin: [], clientuser: [],
 };
 export const WF_ACTIONS = {
   superadmin: ['clients.manage', 'workflow.mail', 'workflow.assign', 'workflow.collect', 'workflow.verify'], manager: ['clients.manage', 'workflow.mail', 'workflow.assign', 'workflow.collect', 'workflow.verify'],
   teamlead: ['workflow.assign', 'workflow.collect'], crt: ['workflow.mail'], dataentry: ['workflow.collect'], executive: ['workflow.verify'], qc: [], clientadmin: [], clientuser: [],
+};
+const warn = m => console.warn(`[db] ! ${m}`);
+const fatal = e => !!(e && (e.fatal || /denied/i.test(e.message)));   // connection lost or not allowed: stop, not just this record
+/** foreign keys need the REFERENCES right; without it the table is made without them (the API checks the links itself) */
+const createTable = async (c, sql) => {
+  try { await c.query(sql); } catch (e) { if (!/REFERENCES/i.test(e.message) || e.errno !== 1142) throw e; await c.query(sql.replace(/, CONSTRAINT \w+ FOREIGN KEY \(\w+\) REFERENCES \w+ \(\w+\)( ON DELETE CASCADE)?/g, '')); }
 };
 const OLD_ACTIONS = { superadmin: ['users.manage', 'roles.manage', 'teams.temp'], manager: ['users.manage', 'roles.manage', 'teams.temp'], teamlead: ['teams.temp'] };
 
@@ -47,7 +55,7 @@ export const MIGRATIONS = [
     const byBase = Object.fromEntries(seed.filter(r => r.id === r.base).map(r => [r.base, r]));
     for (const [i, s] of seed.entries()) {
       if (have.has(s.id) || names.has(s.name.toLowerCase())) continue;
-      await c.query('INSERT INTO rbac_roles (id, name, base, description, pages, actions, is_system, sort) VALUES (?,?,?,?,?,?,0,?)', [s.id, s.name, s.base, s.description, JSON.stringify(s.pages), JSON.stringify(s.actions), (i + 1) * 10]);
+      await c.query('INSERT IGNORE INTO rbac_roles (id, name, base, description, pages, actions, is_system, sort) VALUES (?,?,?,?,?,?,0,?)', [s.id, s.name, s.base, s.description, JSON.stringify(s.pages), JSON.stringify(s.actions), (i + 1) * 10]);
       names.add(s.name.toLowerCase());
     }
     /* roles saved before: NULL meant "whatever the code says" → write the real list; add the new workflow pages and permissions */
@@ -69,7 +77,7 @@ export const MIGRATIONS = [
 
   ['2026-12-22-02-client-master', async c => {
     await c.query(`CREATE TABLE IF NOT EXISTS client_master (
-      id VARCHAR(20) NOT NULL COMMENT 'CUS-0001', code VARCHAR(10) NOT NULL COMMENT 'short code; clients.rec_key', name VARCHAR(255) NOT NULL, status VARCHAR(20) NOT NULL DEFAULT 'Active',
+      id VARCHAR(20) NOT NULL COMMENT 'CUS-0001', code VARCHAR(60) NOT NULL COMMENT 'short code; clients.rec_key', name VARCHAR(255) NOT NULL, status VARCHAR(20) NOT NULL DEFAULT 'Active',
       spoc_name VARCHAR(255) NULL, spoc_email VARCHAR(320) NULL, spoc_phone VARCHAR(40) NULL, billing VARCHAR(20) NULL, doc LONGTEXT NOT NULL COMMENT 'the whole client record (contacts, packages, rates, history …)',
       rev INT UNSIGNED NOT NULL DEFAULT 1, created_by INT UNSIGNED NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_by INT UNSIGNED NULL, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
       PRIMARY KEY (id), UNIQUE KEY uq_cm_code (code)) ${T}`);
@@ -81,15 +89,24 @@ export const MIGRATIONS = [
     const [[kv]] = await c.query("SELECT v FROM kv_store WHERE scope = 'global' AND k = 'sq.customers.v1'");
     const [cl] = await c.query('SELECT rec_key, pos, doc FROM clients WHERE deleted = 0');
     const known = new Map(cl.map(r => [r.rec_key, j(r.doc) || {}])), codes = new Set(); let n = 0;
-    for (const m of (kv && (j(kv.v) || {}).list) || []) {
-      if (!m || !m.code || codes.has(m.code)) continue; codes.add(m.code);
-      n = Math.max(n, +String(m.id).replace(/\D/g, '') || 0);
-      await c.query('INSERT IGNORE INTO client_master (id, code, name, status, spoc_name, spoc_email, spoc_phone, billing, doc) VALUES (?,?,?,?,?,?,?,?,?)', clientRow({ ...m, rev: 1 }));
-      await c.query('INSERT INTO clients (rec_key, pos, doc, deleted) VALUES (?,0,?,0) ON DUPLICATE KEY UPDATE doc = VALUES(doc), deleted = 0', [m.code, JSON.stringify(mirrorDoc(m, known.get(m.code)))]);
+    const saved = kv && (j(kv.v) || {}).list, list = (Array.isArray(saved) ? saved : []).filter(m => m && typeof m === 'object' && m.code), ids = new Set();
+    const [[pk]] = await c.query('SELECT @@max_allowed_packet p'), fits = size => size < +pk.p - 65536;
+    n = Math.max(0, ...list.map(m => +String(m.id ?? '').replace(/\D/g, '') || 0));
+    for (const old of list) {
+      /* old records can hold anything the browser once saved: bring them into shape; one bad record never stops the update */
+      const m = { ...old, code: String(old.code).trim().slice(0, 60), name: String(old.name || old.code), contacts: (Array.isArray(old.contacts) ? old.contacts : []).filter(x => x && typeof x === 'object'), rev: 1 };
+      if (codes.has(m.code)) { warn(`client ${m.code} was saved twice; the first one is used`); continue; }
+      if (typeof m.id !== 'string' || !m.id || m.id.length > 20 || ids.has(m.id)) m.id = `CUS-${String(++n).padStart(4, '0')}`;
+      codes.add(m.code); ids.add(m.id);
+      try {
+        const row = clientRow(m); if (!fits(Buffer.byteLength(row[8]) + 2000)) throw new Error('larger than max_allowed_packet');
+        await c.execute('INSERT IGNORE INTO client_master (id, code, name, status, spoc_name, spoc_email, spoc_phone, billing, doc) VALUES (?,?,?,?,?,?,?,?,?)', row);
+        await c.execute('INSERT INTO clients (rec_key, pos, doc, deleted) VALUES (?,0,?,0) ON DUPLICATE KEY UPDATE doc = VALUES(doc), deleted = 0', [m.code, JSON.stringify(mirrorDoc(m, known.get(m.code)))]);
+      } catch (e) { if (fatal(e)) throw e; warn(`client ${m.code} was not copied to Client Master: ${e.message}`); }
     }
     for (const [code, d] of known) {
       if (codes.has(code)) continue;
-      const at = new Date().toISOString(), m = { id: `CUS-${String(++n).padStart(4, '0')}`, name: d.name || code, code: code.slice(0, 10), address: '', status: d.status === 'Active' ? 'Active' : 'Inactive', report: '', agreement: null, billing: 'check', pkgOn: false, rates: [], packages: [], cases: [], ispoc: '',
+      const at = new Date().toISOString(), m = { id: `CUS-${String(++n).padStart(4, '0')}`, name: d.name || code, code, address: '', status: d.status === 'Active' ? 'Active' : 'Inactive', report: '', agreement: null, billing: 'check', pkgOn: false, rates: [], packages: [], cases: [], ispoc: '',
         contacts: [{ id: 'ct_1', name: d.spoc || '', designation: '', phone: '', email: d.email || '', primary: true }], created: at, modified: at, by: 'Migration', log: [{ id: 'lg_1', at, by: 'Migration', act: 'Client created', detail: 'Copied from the clients table' }], rev: 1 };
       await c.query('INSERT IGNORE INTO client_master (id, code, name, status, spoc_name, spoc_email, spoc_phone, billing, doc) VALUES (?,?,?,?,?,?,?,?,?)', clientRow(m));
     }
@@ -98,7 +115,10 @@ export const MIGRATIONS = [
     const files = (f && j(f.v)) || {};
     for (const r of ms) { const a = (j(r.doc) || {}).agreement; if (!a || !files[a.key]) continue;
       const buf = Buffer.from(String(files[a.key]).replace(/^data:[^,]*,/, ''), 'base64');
-      await c.query('INSERT IGNORE INTO client_files (file_key, client_id, file_name, mime_type, size_bytes, content) VALUES (?,?,?,?,?,?)', [a.key, r.id, String(a.name || 'agreement').slice(0, 255), a.type || null, buf.length, buf]); }
+      if (!fits(buf.length)) { warn(`agreement of ${r.id} was not copied: larger than max_allowed_packet`); continue; }
+      /* execute, not query: the file travels as it is instead of twice its size */
+      try { await c.execute('INSERT IGNORE INTO client_files (file_key, client_id, file_name, mime_type, size_bytes, content) VALUES (?,?,?,?,?,?)', [String(a.key).slice(0, 40), r.id, String(a.name || 'agreement').slice(0, 255), a.type ? String(a.type).slice(0, 120) : null, buf.length, buf]); }
+      catch (e) { if (fatal(e)) throw e; warn(`agreement of ${r.id} was not copied: ${e.message}`); } }
   }],
 
   ['2026-12-22-03-candidate-workflow', async c => {
@@ -109,10 +129,10 @@ export const MIGRATIONS = [
       status VARCHAR(20) NOT NULL DEFAULT 'Sent' COMMENT 'Sent · Returned · Closed', status_note TEXT NULL,
       sent_by INT UNSIGNED NOT NULL, sent_name VARCHAR(190) NOT NULL, sent_to INT UNSIGNED NULL COMMENT 'team lead; NULL = any', sent_to_name VARCHAR(190) NULL, sent_at DATETIME NOT NULL,
       PRIMARY KEY (id), UNIQUE KEY uq_wh_msg (message_hash), KEY ix_wh_status (status)) ${T}`);
-    await c.query(`CREATE TABLE IF NOT EXISTS wf_handover_files (
+    await createTable(c, `CREATE TABLE IF NOT EXISTS wf_handover_files (
       id INT UNSIGNED NOT NULL AUTO_INCREMENT, handover_id INT UNSIGNED NOT NULL, file_name VARCHAR(255) NOT NULL, mime_type VARCHAR(150) NULL, size_bytes INT UNSIGNED NULL, content LONGBLOB NULL, error VARCHAR(255) NULL,
       PRIMARY KEY (id), KEY ix_whf (handover_id), CONSTRAINT fk_whf_handover FOREIGN KEY (handover_id) REFERENCES wf_handovers (id) ON DELETE CASCADE) ${T}`);
-    await c.query(`CREATE TABLE IF NOT EXISTS wf_candidates (
+    await createTable(c, `CREATE TABLE IF NOT EXISTS wf_candidates (
       cand_id VARCHAR(60) NOT NULL COMMENT 'candidates.rec_key', name VARCHAR(255) NOT NULL, client_code VARCHAR(60) NOT NULL, client_name VARCHAR(255) NULL, mobile VARCHAR(20) NULL, email VARCHAR(190) NULL, emp_code VARCHAR(60) NULL,
       batch_id VARCHAR(60) NULL, handover_id INT UNSIGNED NULL, source VARCHAR(40) NOT NULL DEFAULT 'CRT', docs_available TINYINT(1) NOT NULL DEFAULT 0,
       stage VARCHAR(12) NOT NULL COMMENT 'crt · tl · docs · entry · ops · verified', return_reason TEXT NULL, returned_by VARCHAR(190) NULL,
@@ -122,7 +142,7 @@ export const MIGRATIONS = [
       completed_by INT UNSIGNED NULL, completed_name VARCHAR(190) NULL, completed_at DATETIME NULL, verified_by INT UNSIGNED NULL, verified_name VARCHAR(190) NULL, verified_at DATETIME NULL, verify_remarks TEXT NULL,
       updated_by INT UNSIGNED NULL, updated_name VARCHAR(190) NULL, updated_at DATETIME NOT NULL,
       PRIMARY KEY (cand_id), KEY ix_wc_stage (stage, assigned_to), KEY ix_wc_handover (handover_id), CONSTRAINT fk_wc_handover FOREIGN KEY (handover_id) REFERENCES wf_handovers (id)) ${T}`);
-    await c.query(`CREATE TABLE IF NOT EXISTS wf_documents (
+    await createTable(c, `CREATE TABLE IF NOT EXISTS wf_documents (
       cand_id VARCHAR(60) NOT NULL, doc_key VARCHAR(60) NOT NULL COMMENT 'documents.check_key', doc_name VARCHAR(120) NOT NULL, checks VARCHAR(500) NULL, status VARCHAR(20) NOT NULL DEFAULT 'Pending' COMMENT 'Pending · Requested · Received · Not needed',
       remark VARCHAR(500) NULL, updated_by INT UNSIGNED NULL, updated_name VARCHAR(190) NULL, updated_at DATETIME NOT NULL,
       PRIMARY KEY (cand_id, doc_key), CONSTRAINT fk_wd_cand FOREIGN KEY (cand_id) REFERENCES wf_candidates (cand_id) ON DELETE CASCADE) ${T}`);
@@ -140,12 +160,86 @@ export const MIGRATIONS = [
       if (!+a.n) await c.query("UPDATE vendors SET deleted = 1, doc = '{}' WHERE rec_key = ?", [id]);
     }
   }],
+
+  ['2026-12-23-01-team-candidates-for-the-team', async c => {
+    /* Team Lead Desk became Team Candidates: Data Entry roles open it too (once — it can be taken away in Roles & Permissions) */
+    const [rows] = await c.query("SELECT id, pages FROM rbac_roles WHERE base = 'dataentry'");
+    for (const r of rows) { const p = j(r.pages); if (Array.isArray(p) && !p.includes('wf-lead')) await c.query('UPDATE rbac_roles SET pages = ? WHERE id = ?', [JSON.stringify([...p, 'wf-lead']), r.id]); }
+  }],
+
+  ['2026-12-23-02-employee-details', async c => {
+    /* emp_* columns of staff, read from the record by MySQL (src/staff.js) */
+    const x = p => `JSON_UNQUOTE(JSON_EXTRACT(doc, '$.${p}'))`;
+    const cols = [['emp_team', 'VARCHAR(80)', `LEFT(IF(${x('tmpTeam.on')} = 'true', ${x('tmpTeam.home')}, ${x('team')}), 80)`], ['emp_code', 'VARCHAR(40)', `LEFT(${x('emp_code')}, 40)`],
+      ['emp_mobile_number', 'VARCHAR(20)', `LEFT(${x('emp_mobile_number')}, 20)`], ['emp_designation', 'VARCHAR(80)', `LEFT(${x('emp_designation')}, 80)`]];
+    const [have] = await c.query('SHOW COLUMNS FROM staff'), names = new Set(have.map(r => r.Field));
+    for (const [n, type, expr] of cols) if (!names.has(n)) await c.query(`ALTER TABLE staff ADD COLUMN ${n} ${type} GENERATED ALWAYS AS (${expr}) STORED`);
+    const [ix] = await c.query("SHOW INDEX FROM staff WHERE Key_name = 'ix_staff_emp_code'");
+    if (!ix.length) await c.query('ALTER TABLE staff ADD KEY ix_staff_emp_code (emp_code)');
+  }],
+
+  ['2026-12-26-01-verification-tables', async c => {
+    const add = async (table, cols) => { const [have] = await c.query(`SHOW COLUMNS FROM ${table}`), names = new Set(have.map(r => r.Field)); for (const [n, d] of cols) if (!names.has(n)) await c.query(`ALTER TABLE ${table} ADD COLUMN ${n} ${d}`); };
+    const who = p => [[`${p}_by`, 'INT UNSIGNED NULL'], [`${p}_name`, 'VARCHAR(190) NULL'], [`${p}_at`, 'DATETIME NULL']];
+    await c.query(`CREATE TABLE IF NOT EXISTS wf_tasks (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT, kind VARCHAR(10) NOT NULL COMMENT 'collect: list from CRT · entry: data entry batch of the Team Lead', name VARCHAR(160) NOT NULL, client_code VARCHAR(60) NOT NULL, client_name VARCHAR(255) NULL,
+      note TEXT NULL, file_name VARCHAR(255) NULL, created_by INT UNSIGNED NOT NULL, created_name VARCHAR(190) NOT NULL, created_at DATETIME NOT NULL, PRIMARY KEY (id), KEY ix_wt_client (client_code)) ${T}`);
+    await add('wf_candidates', [['task_id', "INT UNSIGNED NULL COMMENT 'wf_tasks: list from CRT'"], ['entry_task_id', "INT UNSIGNED NULL COMMENT 'wf_tasks: data entry batch'"], ['email_ok_at', 'DATETIME NULL'], ['remind', 'TINYINT(1) NOT NULL DEFAULT 1'], ...who('collected'),
+      ['on_hold', "TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'insufficiency raised before verification'"], ['hold_at', 'DATETIME NULL'], ['paused_sec', 'INT UNSIGNED NOT NULL DEFAULT 0'],
+      ['qc_to', 'INT UNSIGNED NULL'], ['qc_to_name', 'VARCHAR(190) NULL'], ...who('qc'), ['qc_note', 'TEXT NULL'], ['result', 'VARCHAR(20) NULL'], ['days', 'INT NULL']]);
+    await add('wf_events', [['check_id', 'VARCHAR(60) NULL'], ['target_act', "VARCHAR(40) NULL COMMENT 'tell everybody with this permission'"], ['target_team', 'VARCHAR(20) NULL']]);
+    await createTable(c, `CREATE TABLE IF NOT EXISTS wf_checks (
+      id VARCHAR(60) NOT NULL COMMENT 'id of the check on the candidate record', cand_id VARCHAR(60) NOT NULL, code VARCHAR(20) NOT NULL, form VARCHAR(40) NOT NULL, cat VARCHAR(60) NULL, label VARCHAR(120) NOT NULL, team VARCHAR(20) NOT NULL,
+      stage VARCHAR(12) NOT NULL DEFAULT 'new' COMMENT 'new · progress · waiting · confirmed · insuff · done', result VARCHAR(20) NULL COMMENT 'Positive · Negative', remarks TEXT NULL,
+      received_at DATETIME NOT NULL, due_at DATETIME NULL, assigned_to INT UNSIGNED NULL, assigned_name VARCHAR(190) NULL, assigned_by_name VARCHAR(190) NULL, assigned_at DATETIME NULL,
+      source_name VARCHAR(190) NULL, source_role VARCHAR(190) NULL, source_email VARCHAR(500) NULL, source_phone VARCHAR(40) NULL, contacts INT NOT NULL DEFAULT 0, last_contact VARCHAR(255) NULL, last_contact_at DATETIME NULL,
+      mail_at DATETIME NULL, mail_by INT UNSIGNED NULL, follow_on TINYINT(1) NOT NULL DEFAULT 0, follow_days INT NOT NULL DEFAULT 2, follow_n INT NOT NULL DEFAULT 0, next_follow_at DATETIME NULL, follow_error VARCHAR(500) NULL,
+      confirmed_at DATETIME NULL, confirmed_how VARCHAR(255) NULL, paused_at DATETIME NULL, paused_sec INT UNSIGNED NOT NULL DEFAULT 0, back_note TEXT NULL COMMENT 'why QC returned it', closed_by INT UNSIGNED NULL, closed_name VARCHAR(190) NULL, closed_at DATETIME NULL, days INT NULL, updated_at DATETIME NOT NULL,
+      PRIMARY KEY (id), KEY ix_wk_cand (cand_id), KEY ix_wk_stage (stage, team), KEY ix_wk_user (assigned_to, stage), KEY ix_wk_follow (next_follow_at), CONSTRAINT fk_wk_cand FOREIGN KEY (cand_id) REFERENCES wf_candidates (cand_id) ON DELETE CASCADE) ${T}`);
+    await createTable(c, `CREATE TABLE IF NOT EXISTS wf_check_mails (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT, check_id VARCHAR(60) NOT NULL, dir VARCHAR(3) NOT NULL COMMENT 'out · in', kind VARCHAR(12) NOT NULL DEFAULT 'request' COMMENT 'request · followup · reply', addr VARCHAR(500) NULL, subject VARCHAR(500) NULL, body MEDIUMTEXT NULL, files VARCHAR(1000) NULL,
+      message_id VARCHAR(500) NULL, mail_pk INT UNSIGNED NULL COMMENT 'zoho_mail_messages.id of a reply', by_user INT UNSIGNED NULL, by_name VARCHAR(190) NULL, at DATETIME NOT NULL,
+      PRIMARY KEY (id), UNIQUE KEY uq_wm_reply (check_id, mail_pk), KEY ix_wm_check (check_id), CONSTRAINT fk_wm_check FOREIGN KEY (check_id) REFERENCES wf_checks (id) ON DELETE CASCADE) ${T}`);
+    await createTable(c, `CREATE TABLE IF NOT EXISTS wf_queries (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT, cand_id VARCHAR(60) NOT NULL, check_id VARCHAR(60) NULL, kind VARCHAR(14) NOT NULL COMMENT 'Insufficiency · Suggestion', team VARCHAR(20) NULL, body TEXT NOT NULL,
+      status VARCHAR(10) NOT NULL DEFAULT 'lead' COMMENT 'lead · crt · client · cleared · closed', raised_by INT UNSIGNED NOT NULL, raised_name VARCHAR(190) NOT NULL, raised_at DATETIME NOT NULL,
+      lead_note TEXT NULL, forwarded_by INT UNSIGNED NULL, forwarded_name VARCHAR(190) NULL, forwarded_at DATETIME NULL, crt_id INT UNSIGNED NULL, crt_name VARCHAR(190) NULL, mailed_to VARCHAR(500) NULL, mailed_at DATETIME NULL,
+      answer TEXT NULL, answered_by INT UNSIGNED NULL, answered_name VARCHAR(190) NULL, answered_at DATETIME NULL, closed_name VARCHAR(190) NULL, closed_at DATETIME NULL,
+      PRIMARY KEY (id), KEY ix_wq_status (status), KEY ix_wq_cand (cand_id), CONSTRAINT fk_wq_cand FOREIGN KEY (cand_id) REFERENCES wf_candidates (cand_id) ON DELETE CASCADE) ${T}`);
+    await createTable(c, `CREATE TABLE IF NOT EXISTS wf_reports (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT, cand_id VARCHAR(60) NOT NULL, client_code VARCHAR(60) NOT NULL, version INT NOT NULL DEFAULT 1, file_name VARCHAR(255) NOT NULL, content LONGBLOB NOT NULL, size_bytes INT UNSIGNED NOT NULL,
+      crt_id INT UNSIGNED NULL, crt_name VARCHAR(190) NULL, created_name VARCHAR(190) NOT NULL, created_at DATETIME NOT NULL, sent_to VARCHAR(500) NULL, sent_at DATETIME NULL, sent_name VARCHAR(190) NULL, send_error VARCHAR(500) NULL,
+      PRIMARY KEY (id), KEY ix_wr_cand (cand_id), KEY ix_wr_day (created_at), CONSTRAINT fk_wr_cand FOREIGN KEY (cand_id) REFERENCES wf_candidates (cand_id) ON DELETE CASCADE) ${T}`);
+    await c.query(`CREATE TABLE IF NOT EXISTS wf_client_settings (client_code VARCHAR(60) NOT NULL, auto_report TINYINT(1) NOT NULL DEFAULT 0, report_to VARCHAR(500) NULL, updated_name VARCHAR(190) NULL, updated_at DATETIME NOT NULL, PRIMARY KEY (client_code)) ${T}`);
+  }],
+
+  ['2026-12-26-02-verification-permissions', async c => {
+    const [rows] = await c.query('SELECT id, name, base, pages, actions FROM rbac_roles');
+    for (const r of rows) {
+      const p = j(r.pages) || [], a = j(r.actions) || [], admin = ['superadmin', 'manager'].includes(r.base), lead = r.base === 'teamlead' && !/data\s*entry/i.test(r.name);
+      const acts = [...(admin || lead ? ['checks.assign', 'workflow.verify'] : []), ...(admin || r.base === 'qc' ? ['qc.review'] : []), ...(admin || r.base === 'crt' ? ['reports.deliver'] : [])], pages = r.base === 'crt' ? ['insufficiency', 'suggestion', 'reports'] : [];
+      if (acts.length || pages.length) await c.query('UPDATE rbac_roles SET actions = ?, pages = ? WHERE id = ?', [JSON.stringify([...new Set([...a, ...acts])]), JSON.stringify([...new Set([...p, ...pages])]), r.id]);
+    }
+  }],
+
+  ['2026-12-26-03-open-cases', async c => {
+    /* the Operations step is gone: cases that were waiting there, or were accepted there, go to the verification teams */
+    const [rows] = await c.query("SELECT * FROM wf_candidates WHERE stage IN ('ops', 'verified')"), user = { id: null, name: 'Update of 26 December' };
+    for (const w of rows) {
+      const [[r]] = await c.query('SELECT doc FROM candidates WHERE rec_key = ? AND deleted = 0', [w.cand_id]), d = r && j(r.doc);
+      if (!d) continue;
+      if ((d.checks || []).length) await routeChecks(c, w, user);
+      else await move(c, w, 'entry', { user, action: 'Returned to data entry: the candidate has no checks', act: '-' });
+    }
+  }],
 ];
 
 /** the first Super Admin and the permission tables need these; `conn` allows several statements */
 export async function migrate(conn, log = () => {}) {
-  await conn.query(fs.readFileSync(path.join(here, '../database/schema.sql'), 'utf8'));
-  await conn.query(`CREATE TABLE IF NOT EXISTS schema_migrations (id VARCHAR(80) NOT NULL, applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (id)) ${T}`);
+  /* only the tables that are missing: a MySQL user without the CREATE right can then still use a complete database */
+  const [have0] = await conn.query('SHOW TABLES'), tables = new Set(have0.map(r => String(Object.values(r)[0]).toLowerCase()));
+  for (const m of fs.readFileSync(path.join(here, '../database/schema.sql'), 'utf8').matchAll(/CREATE TABLE IF NOT EXISTS `?(\w+)`?[\s\S]*?;[ \t]*(?=\r?\n|$)/g)) if (!tables.has(m[1].toLowerCase())) await conn.query(m[0]);
+  if (!tables.has('schema_migrations')) await conn.query(`CREATE TABLE IF NOT EXISTS schema_migrations (id VARCHAR(80) NOT NULL, applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (id)) ${T}`);
   const [[lock]] = await conn.query("SELECT GET_LOCK('square_migrations', 60) ok");
   if (!lock.ok) throw new Error('Another Square process is updating the database.');
   try {
@@ -153,7 +247,7 @@ export async function migrate(conn, log = () => {}) {
     const have = new Set(done.map(r => r.id));
     for (const [id, up] of MIGRATIONS) {
       if (have.has(id)) continue;
-      await up(conn);
+      try { await up(conn); } catch (e) { e.migration = id; throw e; }
       await conn.query('INSERT INTO schema_migrations (id) VALUES (?)', [id]);
       log(`✓ migration ${id}`);
     }
@@ -162,7 +256,20 @@ export async function migrate(conn, log = () => {}) {
 
 /* at API start: apply what is missing; while MySQL is not reachable, try again every 10 seconds */
 export let dbReady = false;
-export async function migrateAtStart(onReady = () => {}) {
+export let dbProblem = null;          // { code, text }: why Square can't start; shown on the sign-in page
+function explain(e) {
+  const m = String(e && e.message || e), code = (e && e.code) || 'ERROR', at = e && e.migration ? ` (step ${e.migration})` : '';
+  if (/ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH|ECONNRESET|PROTOCOL_CONNECTION_LOST/.test(code)) return 'Square can’t reach MySQL. Start MySQL, and check DB_HOST and DB_PORT in backend/.env.';
+  if (code === 'ER_ACCESS_DENIED_ERROR' || code === 'ER_ACCESS_DENIED_NO_PASSWORD_ERROR') return 'MySQL refused the user name or password. Check DB_USER and DB_PASSWORD in backend/.env.';
+  if (code === 'ER_BAD_DB_ERROR') return 'The database in DB_NAME (backend/.env) does not exist.';
+  if (code === 'ER_DBACCESS_DENIED_ERROR') return 'The MySQL user may not use this database. Check DB_USER and DB_NAME in backend/.env.';
+  const right = /^(\w+(?:, \w+)*) command denied/.exec(m);
+  if (right) return `MySQL is running, but Square’s MySQL user may not ${right[1]} tables, which this update needs once. As MySQL administrator run: GRANT ALL PRIVILEGES ON ${config.db.database}.* TO the user in DB_USER. Square then continues by itself.`;
+  if (code === 'ENOENT') return `A file of this update is missing on the server: backend/database/${path.basename(e.path || '')}. Copy the whole backend folder of the update.`;
+  if (/Another Square process/.test(m)) return 'Another Square process is updating the database. Stop the second one.';
+  return `MySQL is running, but the database update stopped${at}: ${code}. The full error is in backend/logs/server-errors.log.`;
+}
+export async function migrateAtStart(onReady = () => {}, onProblem = () => {}) {
   for (;;) {
     let conn;
     try {
@@ -170,9 +277,14 @@ export async function migrateAtStart(onReady = () => {}) {
       await migrate(conn, m => console.log(`[db] ${m}`));
       const [[p]] = await conn.query('SELECT @@max_allowed_packet p');
       if (+p.p < 16 * 1048576) console.warn(`[db] MySQL accepts at most ${(p.p / 1048576).toFixed(0)} MB per file (max_allowed_packet). Documents up to 10 MB need max_allowed_packet=64M in my.ini / my.cnf.`);
-      dbReady = true; onReady();
+      dbReady = true; dbProblem = null; onReady();
       return;
-    } catch (e) { console.warn('[db] database not ready:', e.message, '— trying again in 10 seconds'); }
+    } catch (e) {
+      const text = explain(e), first = !dbProblem || dbProblem.text !== text;
+      dbProblem = { code: e.code || 'ERROR', text };
+      console.warn('[db] database not ready:', e.message, '— trying again in 10 seconds');
+      if (first) { console.warn('[db]', text); onProblem(e); }
+    }
     finally { if (conn) await conn.end().catch(() => {}); }
     await new Promise(r => setTimeout(r, 10000));
   }

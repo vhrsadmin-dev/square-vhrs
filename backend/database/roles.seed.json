@@ -10,7 +10,6 @@
    "wf-crt",
    "wf-lead",
    "wf-mine",
-   "wf-ops",
    "wf-track",
    "batches",
    "candidate-creation",
@@ -60,7 +59,10 @@
    "clients.manage",
    "users.manage",
    "roles.manage",
-   "teams.temp"
+   "teams.temp",
+   "checks.assign",
+   "qc.review",
+   "reports.deliver"
   ]
  },
  {
@@ -74,7 +76,6 @@
    "wf-crt",
    "wf-lead",
    "wf-mine",
-   "wf-ops",
    "wf-track",
    "batches",
    "candidate-creation",
@@ -124,7 +125,10 @@
    "clients.manage",
    "users.manage",
    "roles.manage",
-   "teams.temp"
+   "teams.temp",
+   "checks.assign",
+   "qc.review",
+   "reports.deliver"
   ]
  },
  {
@@ -169,7 +173,9 @@
   "actions": [
    "workflow.assign",
    "workflow.collect",
-   "teams.temp"
+   "teams.temp",
+   "checks.assign",
+   "workflow.verify"
   ]
  },
  {
@@ -237,10 +243,12 @@
    "sla",
    "mis",
    "audit",
-   "batch-allocation"
+   "batch-allocation",
+   "reports"
   ],
   "actions": [
-   "workflow.mail"
+   "workflow.mail",
+   "reports.deliver"
   ]
  },
  {
@@ -251,6 +259,7 @@
   "pages": [
    "dashboard",
    "inbox",
+   "wf-lead",
    "wf-mine",
    "batches",
    "candidate-creation",
@@ -276,7 +285,6 @@
   "pages": [
    "dashboard",
    "inbox",
-   "wf-ops",
    "batches",
    "candidates",
    "vf-address",
@@ -311,7 +319,9 @@
    "mis",
    "audit"
   ],
-  "actions": []
+  "actions": [
+   "qc.review"
+  ]
  },
  {
   "id": "qc",
@@ -331,7 +341,9 @@
    "mis",
    "audit"
   ],
-  "actions": []
+  "actions": [
+   "qc.review"
+  ]
  },
  {
   "id": "executive",
@@ -341,7 +353,6 @@
   "pages": [
    "dashboard",
    "inbox",
-   "wf-ops",
    "batches",
    "candidates",
    "vf-address",

@@ -34,7 +34,9 @@ import { startMailSync } from './mailsync.js';
 import { rbacRouter } from './rbac.js';
 import { clientsRouter } from './routes/clients.js';
 import { workflowRouter } from './routes/workflow.js';
-import { migrateAtStart, dbReady } from './migrations.js';
+import { casesRouter } from './routes/cases.js';
+import { startFollowUps } from './followups.js';
+import { migrateAtStart, dbReady, dbProblem } from './migrations.js';
 import { startTempTeamTimer } from './teamtemp.js';
 
 const app = express();
@@ -72,10 +74,10 @@ app.use('/api', (req, res, next) => {
 });
 
 app.get('/api/health', async (req, res) => {
-  try { await pool.query('SELECT 1'); res.json({ ok: true, db: 'up' }); } catch (e) { res.status(503).json({ ok: false, db: 'down' }); }
+  try { await pool.query('SELECT 1'); res.status(dbReady ? 200 : 503).json({ ok: dbReady, db: 'up', ...(dbReady ? {} : { update: dbProblem ? dbProblem.text : 'running' }) }); } catch (e) { res.status(503).json({ ok: false, db: 'down' }); }
 });
 /* tables are being created or changed (first start after an update), or MySQL is not reachable yet */
-app.use('/api', (req, res, next) => (dbReady ? next() : res.status(503).json({ error: 'Square is preparing its database, or can’t reach MySQL. Try again in a few seconds; if this stays, check that MySQL is running.', code: 'db_down' })));
+app.use('/api', (req, res, next) => (dbReady ? next() : res.status(503).json({ error: dbProblem ? dbProblem.text : 'Square is preparing its database. Try again in a few seconds.', code: 'db_down' })));
 app.use('/api/auth', authRouter);
 app.use('/api', zohoPublicRouter);
 app.use('/api', uploadPublicRouter);                 // candidate upload links (no sign-in; the link's token is the key)
@@ -87,7 +89,8 @@ app.use('/api', requireAuth, mailRouter);
 app.use('/api', requireAuth, accountsRouter);
 app.use('/api', requireAuth, rbacRouter);              // roles and permissions (User Management → Roles & Permissions)
 app.use('/api', requireAuth, clientsRouter);           // Client Master
-app.use('/api', requireAuth, workflowRouter);          // Mail → CRT → Team Lead → Data Entry → Operations
+app.use('/api', requireAuth, workflowRouter);          // CRT → Team Lead → Document collection → Data entry
+app.use('/api', requireAuth, casesRouter);             // verification teams → insufficiency → QC → reports
 app.use('/api', requireAuth, escalationsRouter);
 app.use('/api', requireAuth, zohoRouter);
 app.use('/api', requireAuth, mailboxRouter);
@@ -122,5 +125,6 @@ migrateAtStart(() => {
   startEscalationTimer();
   startTempTeamTimer();
   startMailSync();
-});
+  if (process.env.FOLLOW_UPS !== 'off') startFollowUps();
+}, e => logCrash('database update', e));
 app.listen(config.port, () => console.log(`Square API listening on port ${config.port}${process.env.APP_URL ? ` · ${process.env.APP_URL}` : ''}${trust.count ? ` · trusting ${trust.count} certificates from this computer` : ''}${dist && fs.existsSync(dist) ? ` · serving frontend from ${dist}` : ''}${config.frontendOrigins.length ? ` · frontend at ${config.frontendOrigins.join(', ')}` : ''}`));

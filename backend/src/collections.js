@@ -17,7 +17,7 @@ export const DOCS = ['NOTIFS', 'AUDIT', 'HOLIDAYS', 'PERMS', 'INTEGRATIONS', 'FO
 /* Browser-storage keys that are personal (display preferences, recent searches, own drafts).
    Every other key is shared by the whole team. */
 export const PERSONAL_KEYS = new Set([
-  'square-ui', 'sq.navopen', 'sq.mbw', 'sq.btview', 'sq.bfgroup', 'sq.ft.view', 'sq.cmdRecent', 'sq.candGrid.v1', 'sq.intakeDrafts.v1',
+  'square-ui', 'sq.navopen', 'sq.mbw', 'sq.btview', 'sq.bfgroup', 'sq.ft.view', 'sq.cmdRecent', 'sq.candGrid.v1', 'sq.intakeDrafts.v1', 'sq.wfSeen.v1',
 ]);
 export const kvScope = (key, userId) => (PERSONAL_KEYS.has(key) ? `u:${userId}` : 'global');
 

@@ -21,10 +21,17 @@ const reset = process.argv.includes('--reset');
 const { database, ...server } = config.db;
 if (!/^[A-Za-z0-9_]+$/.test(database)) throw new Error('DB_NAME may only contain letters, digits and _');
 
-const conn = await mysql.createConnection({ ...server, multipleStatements: true, charset: 'utf8mb4' });
+/* npm start (--start): the server is started even when the database is not ready. It tries again every 10 seconds and the
+   sign-in page then says what is wrong, instead of "the server isn't running". */
+const later = e => {
+  if (!process.argv.includes('--start')) throw e;
+  console.error(`\n✗ The database is not ready: ${e.message || e.code}\n  Start MySQL (XAMPP → MySQL → Start) and check DB_HOST, DB_PORT, DB_USER and DB_PASSWORD in backend/.env.\n  Square starts now and connects as soon as MySQL answers. First installation: run npm start again after that.\n`);
+  process.exit(0);
+};
+const conn = await mysql.createConnection({ ...server, multipleStatements: true, charset: 'utf8mb4' }).catch(later);
 await conn.query(`CREATE DATABASE IF NOT EXISTS \`${database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
 await conn.query(`USE \`${database}\``);
-await migrate(conn, m => console.log(m));
+await migrate(conn, m => console.log(m)).catch(later);
 console.log(`✓ tables ready in ${database}`);
 
 if (reset) {

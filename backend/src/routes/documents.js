@@ -34,6 +34,7 @@ documentsRouter.post('/documents', async (req, res) => {
   const { cand, check, name, type, data } = req.body || {};
   if (!cand || !check || !name || !data) return res.status(400).json({ error: 'Choose a file to upload.' });
   if (!OK_TYPES.test(type || '')) return res.status(400).json({ error: 'Upload an image (JPG, PNG, WEBP, TIFF) or a PDF.' });
+  if (/^CHK-/.test(check)) return res.status(400).json({ error: 'Add evidence on the check itself.' });
   if (/^(doc:|applicant$)/.test(check)) { const no = await guard(req, cand); if (no) return res.status(403).json({ error: no }); }
   const buf = Buffer.from(String(data).replace(/^data:[^,]*,/, ''), 'base64');
   if (!buf.length) return res.status(400).json({ error: 'The file is empty.' });
@@ -70,6 +71,7 @@ documentsRouter.get('/documents/:id/ocr', async (req, res) => {
 documentsRouter.delete('/documents/:id', async (req, res) => {
   const [[d]] = await pool.query('SELECT cand_id, check_key, file_name FROM documents WHERE id = ?', [req.params.id]);
   if (!d) return res.json({ ok: true });
+  if (/^CHK-/.test(d.check_key)) return res.status(403).json({ error: 'Evidence is removed on the check itself.' });
   if (/^(doc:|applicant$)/.test(d.check_key)) { const no = await guard(req, d.cand_id); if (no) return res.status(403).json({ error: no }); }
   await pool.query('DELETE FROM documents WHERE id = ?', [req.params.id]);
   await filesChanged(d.cand_id, d.check_key, req.user, 'Document removed', d.file_name);

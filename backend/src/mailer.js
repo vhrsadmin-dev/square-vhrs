@@ -15,18 +15,19 @@ const getTransport = () => {
 };
 const list = v => (Array.isArray(v) ? v : String(v || '').split(/[,;]/)).map(s => s.trim()).filter(s => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s));
 
-/** send({ to, cc, subject, text, html, context, by }) → { status, error?, id } */
-export async function sendMail({ to, cc, subject, text, html, context, by }) {
+/** send({ to, cc, subject, text, html, attachments, replyTo, inReplyTo, references, context, by }) → { status, error?, id, messageId? } */
+export async function sendMail({ to, cc, subject, text, html, attachments, replyTo, inReplyTo, references, context, by }) {
   const toL = list(to), ccL = list(cc);
-  let status = 'sent', error = null;
+  let status = 'sent', error = null, messageId = null;
   if (!toL.length) { status = 'failed'; error = 'No valid recipient email'; }
   else if (!smtpConfigured()) { status = 'not-configured'; error = 'SMTP is not set up in backend/.env'; }
   else {
     try {
-      await getTransport().sendMail({ from: env.SMTP_FROM || env.SMTP_USER, to: toL.join(', '), cc: ccL.join(', ') || undefined, subject, text, html });
+      const r = await getTransport().sendMail({ from: env.SMTP_FROM || env.SMTP_USER, to: toL.join(', '), cc: ccL.join(', ') || undefined, subject, text, html, attachments, replyTo, inReplyTo, references });
+      messageId = r.messageId || null;
     } catch (e) { status = 'failed'; error = String(e.message || e).slice(0, 480); }
   }
   const [r] = await pool.query('INSERT INTO mail_log (to_addr, cc_addr, subject, body, context, status, error, sent_by) VALUES (?,?,?,?,?,?,?,?)',
     [toL.join(', ') || String(to || '').slice(0, 1000), ccL.join(', ') || null, String(subject).slice(0, 255), text || html || '', context || null, status, error, by || null]);
-  return { id: r.insertId, status, error };
+  return { id: r.insertId, status, error, messageId };
 }
