@@ -1,0 +1,50 @@
+/* =====================================================================
+   Square · Checkboxes, radio buttons and delete buttons — all modules.
+   Loaded last. Components that draw their own control and hide the real
+   input (switches, star ratings, picker cards) keep it hidden: this file
+   never touches opacity or position.
+   ===================================================================== */
+input:is([type=checkbox],[type=radio]){
+  -webkit-appearance:none;appearance:none;flex:none;display:inline-grid;place-content:center;
+  width:18px;height:18px;margin:0;vertical-align:middle;
+  border:1.5px solid var(--border-3,#c9cfdb);background:var(--surface,#fff);color:#fff;
+  cursor:pointer;transition:background-color .15s,border-color .15s,box-shadow .15s;
+}
+input[type=checkbox]{border-radius:6px}
+input[type=radio]{border-radius:50%}
+input:is([type=checkbox],[type=radio]):hover:not(:disabled){border-color:var(--sq-blue-600,#2a52e8);box-shadow:0 0 0 4px rgb(var(--sq-blue-600-rgb, 42 82 232) / .1)}
+input:is([type=checkbox],[type=radio]):focus-visible{outline:none;border-color:var(--sq-blue-600,#2a52e8);box-shadow:0 0 0 4px rgb(var(--sq-blue-600-rgb, 42 82 232) / .22)}
+
+/* checkbox: filled tile with a white tick (and a dash when "some" are selected) */
+input[type=checkbox]::before{content:"";width:10px;height:10px;background:currentColor;transform:scale(0);transition:transform .15s cubic-bezier(.3,1.5,.6,1);
+  clip-path:polygon(14% 44%,0 59%,40% 100%,100% 22%,86% 8%,40% 70%)}
+input[type=checkbox]:is(:checked,:indeterminate){background:var(--sq-blue-600,#2a52e8);border-color:var(--sq-blue-600,#2a52e8)}
+input[type=checkbox]:checked::before{transform:scale(1)}
+input[type=checkbox]:indeterminate::before{transform:scale(1);height:2.5px;clip-path:none;border-radius:2px}
+
+/* radio: ring with a dot */
+input[type=radio]::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--sq-blue-600,#2a52e8);transform:scale(0);transition:transform .15s cubic-bezier(.3,1.5,.6,1)}
+input[type=radio]:checked{border-color:var(--sq-blue-600,#2a52e8);border-width:2px}
+input[type=radio]:checked::before{transform:scale(1)}
+
+input:is([type=checkbox],[type=radio]):disabled{opacity:.45;cursor:not-allowed}
+input:is([type=checkbox],[type=radio]):disabled:checked{background:var(--ink-3,#8a8f9c);border-color:var(--ink-3,#8a8f9c)}
+input[type=radio]:disabled:checked{background:var(--surface,#fff)}
+input[type=radio]:disabled:checked::before{background:var(--ink-3,#8a8f9c)}
+
+/* label text next to a box: line up and make the whole label clickable */
+label:has(> input:is([type=checkbox],[type=radio])){cursor:pointer}
+label:has(> input:is([type=checkbox],[type=radio]):disabled){cursor:not-allowed}
+label.check{display:inline-flex;align-items:center;gap:8px}
+
+html[data-mode=dark] input:is([type=checkbox],[type=radio]){border-color:var(--border-3,#3b4254);background:var(--surface-2,#1b2030)}
+html[data-mode=dark] input[type=checkbox]:is(:checked,:indeterminate){background:var(--sq-blue-500,#4d6fff);border-color:var(--sq-blue-500,#4d6fff)}
+html[data-mode=dark] input[type=radio]:checked{border-color:var(--sq-blue-500,#4d6fff)}
+html[data-mode=dark] input[type=radio]::before{background:var(--sq-blue-400,#7b93ff)}
+
+/* delete / remove buttons: red on hover, so the destructive action is clear before the click */
+.btn:is([data-act$="Del"],[data-act$="Rm"],[data-act$="Remove"],[data-act$="Delete"]):not(.danger):not(.primary){transition:background-color .15s,color .15s,border-color .15s}
+.btn:is([data-act$="Del"],[data-act$="Rm"],[data-act$="Remove"],[data-act$="Delete"]):not(.danger):not(.primary):is(:hover,:focus-visible){background:var(--bad-soft,#fdecee);border-color:rgb(var(--sq-red-500-rgb, 220 38 38) / .35);color:var(--bad,#d12a3c)}
+.btn:is([data-act$="Del"],[data-act$="Rm"],[data-act$="Remove"],[data-act$="Delete"]):not(.danger):not(.primary):is(:hover,:focus-visible) svg{color:var(--bad,#d12a3c)}
+html[data-mode=dark] .btn:is([data-act$="Del"],[data-act$="Rm"],[data-act$="Remove"],[data-act$="Delete"]):not(.danger):not(.primary):is(:hover,:focus-visible){background:rgb(var(--sq-red-500-rgb, 220 38 38) / .16);color:#ff8a96}
+@media (prefers-reduced-motion:reduce){input:is([type=checkbox],[type=radio]),input:is([type=checkbox],[type=radio])::before{transition:none}}
