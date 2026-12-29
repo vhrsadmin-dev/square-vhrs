@@ -1,0 +1,45 @@
+name: Deploy React + Node
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  deploy:
+    runs-on: self-hosted
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Pull latest code
+        run: |
+          cd /var/www/html/square-vhrs
+          git fetch origin main
+          git checkout main
+          git reset --hard origin/main
+          # -e exceptions keep the server's real .env files (DB/JWT/SMTP
+          # secrets, never committed) from being wiped by clean — on top of
+          # them now being gitignored, this is belt-and-suspenders so a
+          # deploy can never delete the running app's credentials.
+          git clean -fd -e .env -e backend/.env -e frontend/.env
+
+      # ---------- FRONTEND ----------
+      - name: Build Frontend
+        run: |
+          cd /var/www/html/square-vhrs/frontend
+          npm install
+          npm run build
+
+      # ---------- BACKEND ----------
+      - name: Install Backend Dependencies
+        run: |
+          cd /var/www/html/square-vhrs/backend
+          npm install
+
+      - name: Reload PM2
+        run: |
+          cd /var/www/html/square-vhrs/backend
+          pm2 reload square-vhrs-backend
+          pm2 save

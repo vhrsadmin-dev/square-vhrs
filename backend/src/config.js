@@ -11,12 +11,12 @@ if (prod && (!env.JWT_SECRET || env.JWT_SECRET.length < 32)) {
 
 export const config = {
   prod,
-  port: Number(env.PORT || 4000),
+  port: Number(env.PORT || 4001),
   db: {
     host: env.DB_HOST || '127.0.0.1',
     port: Number(env.DB_PORT || 3306),
     user: env.DB_USER || 'root',
-    password: env.DB_PASSWORD || '',
+    password: env.DB_PASSWORD || 'Te@mEr9!',
     database: env.DB_NAME || 'square_bgv',
     // MySQL 8 password auth: use TLS for a remote server (DB_SSL=true); on the same machine the key exchange is safe
     ...(env.DB_SSL === 'true' ? { ssl: { rejectUnauthorized: env.DB_SSL_VERIFY !== 'false' } } : {}),
