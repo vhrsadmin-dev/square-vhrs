@@ -11,28 +11,32 @@ jobs:
     runs-on: self-hosted
 
     steps:
-      - name: Pull Latest Code
-        run: |
-          cd /var/www/html/square-vhrs
-          git pull origin main
+    - name: Force Pull Latest Code
+    run: |
+      cd /var/www/html/square-vhrs
+
+      git fetch origin main
+      git reset --hard origin/main
+      git clean -fd
 
       - name: Build Frontend
-        run: |
-          cd /var/www/html/square-vhrs/frontend
-          npm install
-          npm run build
+    run: |
+      cd /var/www/html/square-vhrs/frontend
+      npm install
+      npm run build
 
       - name: Install Backend Dependencies
-        run: |
-          cd /var/www/html/square-vhrs/backend
-          npm install
+    run: |
+      cd /var/www/html/square-vhrs/backend
+      npm install
 
       - name: Restart Backend
-        run: |
-          pm2 reload square-vhrs-backend || \
-          pm2 start scripts/start.js \
-            --name square-vhrs-backend \
-            -- --watch
+    run: |
+      pm2 reload square-vhrs-backend || \
+      pm2 start scripts/start.js \
+        --name square-vhrs-backend \
+        -- --watch
 
-          pm2 save
+      pm2 save
+
 
