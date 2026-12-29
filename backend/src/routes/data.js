@@ -1,11 +1,13 @@
 /* Load everything the app needs at start-up, and save what changed. */
 import { Router } from 'express';
 import { pool, tx } from '../db.js';
-import { KEYED, DOCS, kvScope } from '../collections.js';
+import { KEYED, DOCS, kvScope, PERSONAL_KEYS } from '../collections.js';
 import { provisionStaffAccounts, publicUser, tempPassword, hashPassword } from '../auth.js';
 import { accessFor, allRoles, can } from '../rbac.js';
 import { clientStore } from './clients.js';
 import { event } from '../workflow.js';
+import { entryStarted } from '../allocation.js';
+import { isClient, clientView } from '../clientaccess.js';
 import { TEMP_FIELDS } from '../teamtemp.js';
 import { checkStaff } from '../staff.js';
 
@@ -41,6 +43,7 @@ dataRouter.get('/bootstrap', async (req, res) => {
   const [docRows] = await pool.query('SELECT name, doc FROM collection_docs');
   const docs = Object.fromEntries(docRows.filter(r => DOCS.includes(r.name)).map(r => [r.name, JSON.parse(r.doc)]));
 
+  if (isClient(req.user)) clientView(req.user.client_code, { kv, records, docs });     // a client's portal account: only its own cases
   res.set('Cache-Control', 'no-store');
   res.json({ user: publicUser(req.user), seeded, kv, records, docs, access: await accessFor(req.user) });
 });
@@ -66,6 +69,7 @@ function keepWorkflow(now, was) {
 const str = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max;
 
 dataRouter.post('/sync', async (req, res) => {
+  if (isClient(req.user)) { const p = req.body?.kv || {}, own = k => PERSONAL_KEYS.has(k); req.body = { kv: { set: Object.fromEntries(Object.entries(p.set || {}).filter(([k]) => own(k))), del: (Array.isArray(p.del) ? p.del : []).filter(own) } }; }   // display settings only
   const { kv = {}, records = [], docs = [] } = req.body || {};
   const role = req.user.role_id, uid = req.user.id;
   const skipped = [];
@@ -139,6 +143,7 @@ dataRouter.post('/sync', async (req, res) => {
             /* check forms of a candidate in the workflow: by the person it is with, until it is handed over */
             const id = k.slice(0, k.indexOf(':')), [[w]] = await conn.query('SELECT stage, assigned_to FROM wf_candidates WHERE cand_id = ?', [id]);
             if (w && !((['docs', 'entry'].includes(w.stage) && w.assigned_to === uid) || (['tl', 'docs', 'collected', 'entry'].includes(w.stage) && acts.has('workflow.assign')) || (w.stage === 'verify' && acts.has('checks.assign')))) { skipped.push(`FORM_DATA/${k}`); continue; }
+            if (w && w.stage === 'entry') await entryStarted(conn, id);
             if (w) await event(conn, { cand: id, action: all[k] ? 'Check form updated' : 'Check form saved', note: k.slice(id.length + 1).replace(/_/g, ' '), user: req.user });
           }
           all[k] = v;

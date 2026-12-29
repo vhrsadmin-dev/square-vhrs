@@ -1,10 +1,10 @@
 /*
  * Candidate workflow — the rules. Routes: routes/workflow.js. Tables: wf_* (src/migrations.js).
  *
- *   crt       CRT is entering the candidate (or the Team Lead returned it)
+ *   crt       CRT is entering the candidate (or the Team Lead returned it, or the client added it in the portal)
  *   tl        shared with Data Entry · waiting for the Data Entry Team Lead to assign it
  *   docs      assigned to a Data Entry member for document collection
- *   collected documents checked and sent back · the Team Lead makes a data entry batch and assigns it
+ *   collected ready for a data entry batch: the documents came with the case (straight from CRT, no collection), or were collected
  *   entry     assigned to a Data Entry member for data entry
  *   verify    data entry submitted · every check is with its verification team (wf_checks, src/casework.js)
  *   qc        every check is completed · quality control
@@ -15,8 +15,9 @@
  * the functions here, so a stage can't be skipped from the browser.
  */
 import { pool, tx } from './db.js';
+import { tracks, dueDates, entryStarted } from './allocation.js';
 
-export const STAGES = { crt: 'With CRT', tl: 'With Team Lead', docs: 'Document collection', collected: 'Documents collected', entry: 'Data entry', verify: 'In verification', qc: 'Quality control', done: 'Completed' };
+export const STAGES = { crt: 'With CRT', tl: 'With Team Lead', docs: 'Document collection', collected: 'Ready for batch', entry: 'Data entry', verify: 'In verification', qc: 'Quality control', done: 'Completed' };
 /* stage → what the other screens show on the candidate record */
 const RECORD = { crt: ['Not Started', 'Documents'], tl: ['Not Started', 'Documents'], docs: ['Pending Documents', 'Documents'], collected: ['Documents Received', 'Documents'], entry: ['Documents Received', 'Documents'], verify: ['Under Verification', 'Verification'], qc: ['QC Pending', 'QC'], done: ['Closed', 'Terminal'] };
 const DONE_DOC = new Set(['Received', 'Not needed']);
@@ -49,7 +50,8 @@ export async function patchRecord(c, id, fn) {
 }
 /** move to a stage: workflow row + record + history */
 export async function move(c, w, to, { user, action, note, target, act, team, set = {}, record } = {}) {
-  const cols = { stage: to, updated_by: user?.id || null, updated_name: user?.name || 'Candidate (upload link)', updated_at: nowSql(), ...set };
+  const cols = { stage: to, updated_by: user?.id || null, updated_name: user?.name || 'Candidate (upload link)', updated_at: nowSql(), ...(await dueDates(c, w.stage, to)), ...set };
+  Object.assign(cols, tracks(to, { ...w, ...set }));
   await c.query(`UPDATE wf_candidates SET ${Object.keys(cols).map(k => `${k} = ?`).join(', ')} WHERE cand_id = ?`, [...Object.values(cols), w.cand_id]);
   await patchRecord(c, w.cand_id, d => { d.wfStage = to; [d.status, d.group] = RECORD[to]; if (record) record(d); });
   await event(c, { cand: w.cand_id, action, from: w.stage, to, note, target, act, team, user });
@@ -114,7 +116,7 @@ export const cleanReq = L => { const seen = new Set(); return (Array.isArray(L) 
 export const recordChecks = (id, checks, made) => checks.map((k, i) => ({ id: `CHK-${id.replace(/\D/g, '')}-${i + 1}`, code: k.code, cat: k.cat, label: k.label, status: 'Not Started', assignee: '', tat: k.tat, due: { $d: new Date(+made + k.tatd * 864e5).toISOString() }, pct: 4, attempts: 0, detail: '', form: k.form }));
 
 /** one new candidate: record + workflow row + required documents + history. Call inside candidateLock(). */
-export async function createCandidate(c, { fields: f, client, clientName, batchId, tat, checks, req, handover, source, docsAvailable, stage, assignee, dupReason, user, task, quiet }) {
+export async function createCandidate(c, { fields: f, client, clientName, batchId, tat, checks, req, handover, source, channel, docsAvailable, stage, assignee, dupReason, user, task, quiet }) {
   const [ids] = await c.query("SELECT rec_key FROM candidates WHERE rec_key LIKE 'CAN-%'");
   const n = Math.max(26000, ...ids.map(r => +((/^CAN-(\d+)$/.exec(r.rec_key) || [])[1]) || 0)) + 1, id = `CAN-${n}`;
   const made = new Date(), ck = cleanChecks(checks), days = Math.min(365, +tat || Math.max(10, ...ck.map(k => k.tatd))), at = nowSql(), [status, group] = RECORD[stage];
@@ -123,23 +125,24 @@ export async function createCandidate(c, { fields: f, client, clientName, batchI
     checks: recordChecks(id, ck, made), pct: 4, docPct: 0, done: 0, total: ck.length, result: 'N', batch: null, batchId: batchId || null, priority: 'Normal', consent: 'Pending', day: 1, tatd: days, due: { $d: new Date(+made + days * 864e5).toISOString() }, exp: '—',
     deChecks: ck.map(k => k.form), deStatus: 'Entry Pending', docCol: {}, wfStage: stage, rev: 1, ...(dupReason ? { dupNote: dupReason } : {}) };
   await c.query('INSERT INTO candidates (rec_key, pos, doc, deleted, updated_by) VALUES (?,?,?,0,?)', [id, mx.p + 1, JSON.stringify(doc), user.id]);
-  const w = { cand_id: id, name: doc.name.slice(0, 255), client_code: client, client_name: s(clientName, 255), mobile: f.contact || null, email: f.email || null, emp_code: f.emp || null, batch_id: batchId || null, task_id: task || null, handover_id: handover || null, source, docs_available: docsAvailable ? 1 : 0, stage,
+  const w = { cand_id: id, name: doc.name.slice(0, 255), client_code: client, client_name: s(clientName, 255), mobile: f.contact || null, email: f.email || null, emp_code: f.emp || null, batch_id: batchId || null, task_id: task || null, handover_id: handover || null, source, channel: channel || null, docs_available: docsAvailable ? 1 : 0, stage, ...tracks(stage, { docs_available: docsAvailable }), ...(await dueDates(c, 'crt', stage)),
     created_by: user.id, created_name: user.name, created_at: at, updated_by: user.id, updated_name: user.name, updated_at: at,
     ...(stage !== 'crt' ? { shared_by: user.id, shared_name: user.name, shared_at: at } : {}), ...(assignee ? { assigned_to: assignee.id, assigned_name: assignee.name, assigned_by: user.id, assigned_by_name: user.name, assigned_at: at } : {}) };
   await c.query('INSERT INTO wf_candidates SET ?', [w]);
   await setRequired(c, id, cleanReq(req), user);
   await event(c, { cand: id, handover, action: 'Candidate created', to: 'crt', note: [`${doc.name} · ${ck.length} checks`, dupReason && `Possible duplicate — ${dupReason}`].filter(Boolean).join(' · '), user });
-  if (stage !== 'crt') await event(c, { cand: id, handover, action: assignee ? 'Assigned to Data Entry' : 'Shared with Data Entry', from: 'crt', to: stage, note: assignee ? assignee.name : docsAvailable ? '' : 'Documents not available yet', target: assignee && assignee.id !== user.id ? assignee.id : null, act: quiet ? '-' : null, user });
+  if (stage !== 'crt') await event(c, { cand: id, handover, action: assignee ? 'Assigned to Data Entry' : stage === 'collected' ? 'Received with documents · ready for batch' : 'Shared with Data Entry', from: 'crt', to: stage, note: assignee ? assignee.name : docsAvailable ? `${doc.name} · ${w.client_name}` : 'Documents not available yet', target: assignee && assignee.id !== user.id ? assignee.id : null, act: quiet ? '-' : stage === 'collected' ? 'workflow.assign' : null, user });
   return { id, pos: mx.p + 1, doc, w };
 }
 /** creating is one at a time across the whole team, so two people can't add the same person (or get the same number) in the same second */
-export async function candidateLock(fn) {
-  return tx(async c => {
-    const [[l]] = await c.query("SELECT GET_LOCK('square_new_candidate', 15) ok");
-    if (!l.ok) fail(503, 'The server is busy creating other candidates. Try again.');
-    try { const out = await fn(c); await c.commit(); return out; } finally { await c.query("SELECT RELEASE_LOCK('square_new_candidate')").catch(() => {}); }
-  });
-}
+const oneAtATime = (name, busy) => fn => tx(async c => {
+  const [[l]] = await c.query('SELECT GET_LOCK(?, 15) ok', [name]);
+  if (!l.ok) fail(503, busy);
+  try { const out = await fn(c); await c.commit(); return out; } catch (e) { await c.rollback(); throw e; } finally { await c.query('SELECT RELEASE_LOCK(?)', [name]).catch(() => {}); }
+});
+export const candidateLock = oneAtATime('square_new_candidate', 'The server is busy creating other candidates. Try again.');
+/** the same for allocating: two people allocating at once must not both count the same workload */
+export const allocationLock = oneAtATime('square_allocation', 'Someone else is allocating cases right now. Try again.');
 
 /* ---------------------------------------------------------------- required documents */
 export async function setRequired(c, id, req, user) {
@@ -175,16 +178,18 @@ export async function filesChanged(candId, checkKey, user, action, fileName) {
     if (!w) return;
     const [[d]] = await c.query('SELECT doc_name FROM wf_documents WHERE cand_id = ? AND doc_key = ?', [candId, checkKey]);
     await event(c, { cand: candId, action, note: `${d ? d.doc_name : 'Other file'} · ${fileName}`, user });
+    if (w.stage === 'entry') await entryStarted(c, candId);
     await refreshDocs(c, w, user);
   });
 }
 /** may this person change this candidate's files now? → error text or null */
 export async function fileGuard(candId, user, acts) {
-  const [[w]] = await pool.query('SELECT stage, assigned_to, assigned_name FROM wf_candidates WHERE cand_id = ?', [candId]);
+  const [[w]] = await pool.query('SELECT stage, assigned_to, assigned_name, docs_available, collected_by FROM wf_candidates WHERE cand_id = ?', [candId]);
   if (!w) return null;
   if (w.stage === 'qc' || w.stage === 'done') return 'The checks of this candidate are completed. The documents can’t be changed any more.';
   if (w.stage === 'verify') return acts.has('checks.assign') ? null : 'This candidate is being verified. Ask the verification Team Lead if a document must change.';
   if (acts.has('workflow.assign')) return null;
+  if (w.stage === 'collected' && w.docs_available && !w.collected_by) return acts.has('workflow.mail') ? null : 'This case is waiting for a data entry batch.';
   if (w.stage === 'collected') return `The documents of this candidate were submitted to the Team Lead.`;
   if (w.stage === 'crt' || w.stage === 'tl') return acts.has('workflow.mail') ? null : 'This candidate is not assigned to you yet.';
   return w.assigned_to === user.id && acts.has('workflow.collect') ? null : `This candidate is assigned to ${w.assigned_name || 'someone else'}.`;

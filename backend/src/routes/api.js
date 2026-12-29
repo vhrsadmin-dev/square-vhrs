@@ -2,6 +2,7 @@
    Client portal accounts only ever see their own organisation. */
 import { Router } from 'express';
 import { pool } from '../db.js';
+import { clientRecord } from '../clientaccess.js';
 
 export const apiRouter = Router();
 
@@ -27,7 +28,7 @@ apiRouter.get('/candidates', async (req, res) => {
 apiRouter.get('/candidates/:id', async (req, res) => {
   const [[r]] = await pool.query('SELECT doc, client_code FROM candidates WHERE rec_key = ? AND deleted = 0', [req.params.id]);
   if (!r || (isClient(req.user) && r.client_code !== req.user.client_code)) return res.status(404).json({ error: 'Candidate not found' });
-  res.json(JSON.parse(r.doc));
+  res.json(isClient(req.user) ? clientRecord(JSON.parse(r.doc)) : JSON.parse(r.doc));
 });
 
 apiRouter.get('/batches', async (req, res) => {

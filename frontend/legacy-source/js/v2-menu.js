@@ -45,6 +45,7 @@
     ['batch-allocation', 'Batch Allocation (tab)', 'Batch Creation', PAGE_ROLES['batch-allocation']],
     ['duplicates', 'Duplicate Cases (tab)', 'Case Management', PAGE_ROLES.duplicates],
     ['checkforms', 'Verification Checks (opened from a candidate)', 'Data Entry', PAGE_ROLES.checkforms],
+    ['team-changes', 'Team Changes (in User Management)', 'Master Setup', [...R_TL]],
   ];
   const can = id => pageCan([id, '', '', PAGE_ROLES[id]]);
   HIDDEN_OK.checkforms = () => !isClient() && can('checkforms');

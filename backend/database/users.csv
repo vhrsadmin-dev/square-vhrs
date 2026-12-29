@@ -1,0 +1,28 @@
+Team,Employee Code,Employee Name,Mail ID,Mobile Number,Designation,Role
+Super Admin,,Chandra Mohan,chandramohan.sm@voltechgroup.com,9600188399,Director,Super Admin
+BU Head,V0213,Jagannathan M,jagannathan.m@voltechgroup.com,8939837094,General Manager – Business Unit Head,Admin
+Operations Head,V0667,Balasubramanian S,balasubramanian.s@voltechgroup.com,9360137255,Manager - Operations Head,Operations Head
+CRT,V0666,Theophilus R,theophilus.ar@voltechgroup.com,9597895501,Manager - Background Verification,CRT
+CRT,V0605,Udhayakumar D,udhayakumar.d@voltechgroup.com,9360913202,Team Leader - Checks,CRT
+CRT,V0380,Vadivazhagi P,Vadivazhagi.p@voltechgroup.com,7823993309,Team Leader - Checks,CRT
+QC Team,V0688,Govinda Raj T,govindaraj.t@voltechgroup.com,7200395692,Senior Executive - Quality Check,Team Lead
+QC Team,V0692,Dhineshkumar U,dhineshkumar.u@voltechgroup.com,9361909352,Executive - Quality Check,Executive
+Data Entry,V0451,Mehala B,mehala.b@voltechgroup.com,7824066615,Team Leader - DE,Team Lead
+Data Entry,V0623,Salini U,salini.u@voltechgroup.com,7823993311,Senior Executive,Executive
+Data Entry,V0650,Lakshmipriya S,lakshmipriya.s@voltechgroup.com,8939837014,Executive,Executive
+Data Entry,V0658,Fazilath Fathima Z,fathima.z@voltechgroup.com,8939837027,Executive,Executive
+Data Entry,V0689,Janani,janani.m@voltechgroup.com,9500006905,Executive,Executive
+Data Entry,V0707,Nishanth S,nishanth.s@voltechgroup.com,7200395794,Executive,Executive
+Data Entry,V0675,Rubini,rubini.sl@voltechgroup.com,7200395794,Executive,Executive
+Education Team,V0563,Priyadarshini V,priyadarshini.v@voltechgroup.com,8939837021,Sr Executive,Team Lead
+Education Team,V0670,Keerthika M,keerthika.m@voltechgroup.com,9360913192,Executive,Executive
+Education Team,V0677,Maiyazhagan L,maiyazhagan.l@voltechgroup.com,6382681246,Sr Executive,Executive
+Education Team,V0698,Srividya S,srividya.s@voltechgroup.com,9360913204,Executive,Executive
+Education Team,V0699,Prasannapriya B,prasannapriya.b@voltechgroup.com,7823993313,Executive,Executive
+Education Team,V0702,Fathima Fowziya M,fathimafowziya.m@voltechgroup.com,7824066623,Sr Executive,Executive
+Employment Team,V0584,Kavitha R,kavitha@voltechgroup.com,8939837024,Team Leader,Team Lead
+Employment Team,V0653,Varshini M,varshini.m@voltechgroup.com,7200395684,Executive,Executive
+Employment Team,V0678,Swetha S,swetha.s@voltechgroup.com,9361909356,Executive,Executive
+Employment Team,V0686,Anu Priya R,anupriya.r@voltechgroup.com,8939837053,Executive,Executive
+"Backup - DE, Add, Edu, Emp",V0701,Saravanan Venkatesan,saravananvenkatesan@voltechgroup.com,7823993356,Senior Executive,"Backup for Data Entry, Address, Education & Employment Team"
+Address Team,V0622,Poovizhi R,poovizhi.r@voltechgroup.com,9500006906,Executive,Executive

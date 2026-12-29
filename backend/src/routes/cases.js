@@ -210,7 +210,7 @@ casesRouter.post('/cases/queries/:id/:op', needs('checks.assign', 'workflow.assi
       if (q.kind === 'Insufficiency') {
         const sec = secs(k ? k.paused_at : w.hold_at);
         if (k && k.stage === 'insuff') await setCheck(c, k, { stage: k.assigned_to ? 'progress' : 'new', paused_sec: k.paused_sec + sec, paused_at: null, due_at: k.due_at ? new Date(+new Date(`${k.due_at.replace(' ', 'T')}Z`) + sec * 1000).toISOString().slice(0, 19).replace('T', ' ') : null });
-        else if (!k) { await c.query('UPDATE wf_candidates SET on_hold = 0, hold_at = NULL, paused_sec = paused_sec + ? WHERE cand_id = ?', [sec, w.cand_id]); await patchRecord(c, w.cand_id, d => { d.status = w.stage === 'docs' ? 'Pending Documents' : 'Documents Received'; }); }
+        else if (!k) { await c.query("UPDATE wf_candidates SET on_hold = 0, hold_at = NULL, paused_sec = paused_sec + ?, doc_due_at = IF(stage = 'docs', doc_due_at + INTERVAL ? SECOND, doc_due_at), de_due_at = IF(stage = 'entry', de_due_at + INTERVAL ? SECOND, de_due_at) WHERE cand_id = ?", [sec, sec, sec, w.cand_id]); await patchRecord(c, w.cand_id, d => { d.status = w.stage === 'docs' ? 'Pending Documents' : 'Documents Received'; }); }
       }
       await event(c, { ...base, action: q.kind === 'Insufficiency' ? 'Case resumed' : 'Suggestion answered', note: `${what} · ${note || q.answer || ''}`, target: k?.assigned_to || w.assigned_to || q.raised_by, act: '-' });
     }

@@ -35,7 +35,7 @@ await migrate(conn, m => console.log(m)).catch(later);
 console.log(`✓ tables ready in ${database}`);
 
 if (reset) {
-  for (const t of [...Object.values(KEYED).map(x => x.table), 'collection_docs', 'kv_store', 'app_users', 'rbac_user_access', 'rbac_roles', 'schema_migrations', 'wf_events', 'wf_documents', 'wf_candidates', 'wf_handover_files', 'wf_handovers', 'client_files', 'client_master', 'documents', 'escalation_events', 'escalations', 'escalation_matrix', 'mail_log', 'zoho_accounts', 'zoho_mail_edits', 'zoho_mail_attachments', 'zoho_mail_addrs', 'zoho_oauth_clients', 'zoho_mail_messages', 'zoho_mail_folders', 'zoho_mail_sync_runs', 'zoho_mail_configs', 'upload_link_files', 'upload_links']) await conn.query(`DELETE FROM \`${t}\``).catch(() => {});
+  for (const t of [...Object.values(KEYED).map(x => x.table), 'collection_docs', 'kv_store', 'app_users', 'rbac_user_access', 'rbac_roles', 'schema_migrations', 'wf_settings', 'wf_events', 'wf_documents', 'wf_candidates', 'wf_handover_files', 'wf_handovers', 'client_files', 'client_master', 'documents', 'escalation_events', 'escalations', 'escalation_matrix', 'mail_log', 'zoho_accounts', 'zoho_mail_edits', 'zoho_mail_attachments', 'zoho_mail_addrs', 'zoho_oauth_clients', 'zoho_mail_messages', 'zoho_mail_folders', 'zoho_mail_sync_runs', 'zoho_mail_configs', 'upload_link_files', 'upload_links']) await conn.query(`DELETE FROM \`${t}\``).catch(() => {});
   await migrate(conn);          // the starting roles again
   console.log('✓ all data removed (--reset)');
 }

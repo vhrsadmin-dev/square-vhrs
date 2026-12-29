@@ -35,6 +35,8 @@ import { rbacRouter } from './rbac.js';
 import { clientsRouter } from './routes/clients.js';
 import { workflowRouter } from './routes/workflow.js';
 import { casesRouter } from './routes/cases.js';
+import { portalRouter } from './routes/portal.js';
+import { clientGate } from './clientaccess.js';
 import { startFollowUps } from './followups.js';
 import { migrateAtStart, dbReady, dbProblem } from './migrations.js';
 import { startTempTeamTimer } from './teamtemp.js';
@@ -82,6 +84,7 @@ app.use('/api/auth', authRouter);
 app.use('/api', zohoPublicRouter);
 app.use('/api', uploadPublicRouter);                 // candidate upload links (no sign-in; the link's token is the key)
 app.get('/u/:token', uploadPage);
+app.use('/api', requireAuth, clientGate);              // client portal accounts: only their own cases (src/clientaccess.js)
 app.use('/api', requireAuth, dataRouter);
 app.use('/api', requireAuth, apiRouter);
 app.use('/api', requireAuth, documentsRouter);
@@ -90,6 +93,7 @@ app.use('/api', requireAuth, accountsRouter);
 app.use('/api', requireAuth, rbacRouter);              // roles and permissions (User Management → Roles & Permissions)
 app.use('/api', requireAuth, clientsRouter);           // Client Master
 app.use('/api', requireAuth, workflowRouter);          // CRT → Team Lead → Document collection → Data entry
+app.use('/api', requireAuth, portalRouter);            // cases shared by a client in the portal
 app.use('/api', requireAuth, casesRouter);             // verification teams → insufficiency → QC → reports
 app.use('/api', requireAuth, escalationsRouter);
 app.use('/api', requireAuth, zohoRouter);

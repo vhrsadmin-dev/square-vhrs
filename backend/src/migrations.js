@@ -9,6 +9,7 @@
  */
 import { move } from './workflow.js';
 import { routeChecks } from './casework.js';
+import { tracks, SLA_DEFAULT } from './allocation.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,6 +36,13 @@ const createTable = async (c, sql) => {
   try { await c.query(sql); } catch (e) { if (!/REFERENCES/i.test(e.message) || e.errno !== 1142) throw e; await c.query(sql.replace(/, CONSTRAINT \w+ FOREIGN KEY \(\w+\) REFERENCES \w+ \(\w+\)( ON DELETE CASCADE)?/g, '')); }
 };
 const OLD_ACTIONS = { superadmin: ['users.manage', 'roles.manage', 'teams.temp'], manager: ['users.manage', 'roles.manage', 'teams.temp'], teamlead: ['teams.temp'] };
+
+/* columns of the two intake methods. Older steps below already move cases with today's code (src/workflow.js), so these come first there too */
+const intakeColumns = async c => {
+  const [have] = await c.query('SHOW COLUMNS FROM wf_candidates'), names = new Set(have.map(r => r.Field));
+  for (const [n, d] of [['channel', "VARCHAR(20) NULL COMMENT 'Email · Client Portal · BGV Portal'"], ['doc_status', "VARCHAR(20) NULL COMMENT 'Not started · To allocate · In progress · Completed · Not required'"], ['de_status', "VARCHAR(20) NULL COMMENT 'Not started · Ready for batch · Allocated · In progress · Completed'"], ['doc_due_at', "DATETIME NULL COMMENT 'SLA of document collection'"], ['de_due_at', "DATETIME NULL COMMENT 'SLA of data entry'"]])
+    if (!names.has(n)) await c.query(`ALTER TABLE wf_candidates ADD COLUMN ${n} ${d}`);
+};
 
 export const MIGRATIONS = [
   ['2026-12-22-01-roles-in-database', async c => {
@@ -224,6 +232,7 @@ export const MIGRATIONS = [
 
   ['2026-12-26-03-open-cases', async c => {
     /* the Operations step is gone: cases that were waiting there, or were accepted there, go to the verification teams */
+    await intakeColumns(c);
     const [rows] = await c.query("SELECT * FROM wf_candidates WHERE stage IN ('ops', 'verified')"), user = { id: null, name: 'Update of 26 December' };
     for (const w of rows) {
       const [[r]] = await c.query('SELECT doc FROM candidates WHERE rec_key = ? AND deleted = 0', [w.cand_id]), d = r && j(r.doc);
@@ -231,6 +240,32 @@ export const MIGRATIONS = [
       if ((d.checks || []).length) await routeChecks(c, w, user);
       else await move(c, w, 'entry', { user, action: 'Returned to data entry: the candidate has no checks', act: '-' });
     }
+  }],
+
+  ['2026-12-29-01-two-intake-methods', async c => {
+    /* cases with documents skip document collection; document collection and data entry each have a status and a due date (src/allocation.js) */
+    await intakeColumns(c);
+    await c.query(`CREATE TABLE IF NOT EXISTS wf_settings (k VARCHAR(40) NOT NULL, v VARCHAR(255) NOT NULL, updated_name VARCHAR(190) NULL, updated_at DATETIME NOT NULL, PRIMARY KEY (k)) ${T}`);
+    for (const [k, v] of Object.entries(SLA_DEFAULT)) await c.query('INSERT IGNORE INTO wf_settings (k, v, updated_at) VALUES (?,?,UTC_TIMESTAMP())', [`sla.${k}`, String(v)]);
+    const [rows] = await c.query('SELECT cand_id, stage, docs_available, collected_by, collected_at, source FROM wf_candidates');
+    for (const w of rows) { const t = tracks(w.stage, w); await c.query("UPDATE wf_candidates SET doc_status = ?, de_status = ?, channel = COALESCE(channel, IF(handover_id IS NULL, NULL, 'Email')) WHERE cand_id = ?", [t.doc_status, t.de_status, w.cand_id]); }
+    /* cases CRT sent with documents, and that still wait to be allocated: they need no document collection either */
+    const [wait] = await c.query("SELECT * FROM wf_candidates WHERE stage = 'tl' AND docs_available = 1");
+    for (const w of wait) { const [[r]] = await c.query('SELECT 1 x FROM candidates WHERE rec_key = ? AND deleted = 0', [w.cand_id]); if (r) await move(c, w, 'collected', { user: { id: null, name: 'Update of 29 December' }, action: 'Received with documents · ready for batch', note: w.name, act: '-' }); }
+  }],
+
+  ['2026-12-29-02-bgv-team-roles', async c => {
+    /* the roles of the BGV team's user list. Copied from the roles they are closest to, as those are set today */
+    const [rows] = await c.query('SELECT id, name, base, pages, actions FROM rbac_roles ORDER BY sort'), names = new Set(rows.map(r => r.name.toLowerCase()));
+    const seed = j(fs.readFileSync(path.join(here, '../database/roles.seed.json'), 'utf8')), from = id => { const r = rows.find(x => x.id === id) || seed.find(x => x.id === id), L = v => (Array.isArray(v) ? v : j(v) || []); return { pages: L(r.pages), actions: L(r.actions) }; };
+    const man = from('manager'), lead = from('teamlead'), de = from('dataentry'), ex = from('executive'), not = (L, ...x) => L.filter(k => !x.includes(k));
+    const add = [
+      ['admin', 'Admin', 'manager', 'Business unit head: everything in the unit, including users and roles.', man.pages, man.actions, 12],
+      ['operations-head', 'Operations Head', 'manager', 'Runs CRT, Data Entry, verification and QC. Users and roles are managed by an Admin.', not(man.pages, 'users', 'settings'), not(man.actions, 'users.manage', 'roles.manage'), 14],
+      ['verification-lead', 'Verification Team Lead', 'teamlead', 'Leads a verification team (education, employment, address): assigns its checks.', not(lead.pages, 'wf-lead', 'wf-mine', 'batches', 'batch-allocation', 'candidate-creation', 'collection'), [...new Set([...not(lead.actions, 'workflow.assign', 'workflow.collect'), 'checks.assign', 'workflow.verify'])], 45],
+      ['backup-executive', 'Backup Executive', 'dataentry', 'Backup for Data Entry, Address, Education and Employment.', [...new Set([...de.pages, ...ex.pages])], [...new Set([...de.actions, ...ex.actions])], 65],
+    ];
+    for (const [id, name, base, desc, pages, actions, sort] of add) if (!names.has(name.toLowerCase())) await c.query('INSERT IGNORE INTO rbac_roles (id, name, base, description, pages, actions, sort) VALUES (?,?,?,?,?,?,?)', [id, name, base, desc, JSON.stringify(pages), JSON.stringify(actions), sort]);
   }],
 ];
 

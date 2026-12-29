@@ -89,7 +89,7 @@ export async function caseSummary(A, me, vteams) {
 /** a verification team's lead has nothing to do with cases before verification: those belong to the Data Entry Team Lead */
 export const isVerifier = (A, vteams) => (vteams || []).some(t => TEAMS[t]) && !A.has('roles.manage');
 export function newsRules(A, me, vteams) {
-  const w = ['target_user = ?'], p = [me], verifier = isVerifier(A, vteams), mine = [...A].filter(k => ['workflow.assign', 'checks.assign', 'qc.review', 'reports.deliver'].includes(k) && !(k === 'workflow.assign' && verifier));
+  const w = ['target_user = ?'], p = [me], verifier = isVerifier(A, vteams), mine = [...A].filter(k => ['workflow.mail', 'workflow.assign', 'checks.assign', 'qc.review', 'reports.deliver'].includes(k) && !(k === 'workflow.assign' && verifier));
   if (A.has('workflow.assign') && !verifier) w.push("(target_user IS NULL AND target_act IS NULL AND (to_stage = 'tl' OR action = 'Email sent to Team Lead'))");
   if (A.has('workflow.mail')) w.push("(target_user IS NULL AND target_act IS NULL AND to_stage = 'crt' AND from_stage IS NOT NULL)");
   if (mine.length) { w.push(`(target_user IS NULL AND target_act IN (?) AND (target_team IS NULL${vteams && vteams.length ? ' OR target_team IN (?)' : ' OR 1 = 1'}))`); p.push(mine); if (vteams && vteams.length) p.push(vteams); }
