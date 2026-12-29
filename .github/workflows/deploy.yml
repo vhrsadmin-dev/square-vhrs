@@ -1,4 +1,3 @@
-
 name: Deploy Square V-HRS
 
 on:
@@ -6,37 +5,40 @@ on:
     branches:
       - main
 
+concurrency:
+  group: deploy-square-vhrs
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: self-hosted
 
     steps:
-    - name: Force Pull Latest Code
-    run: |
-      cd /var/www/html/square-vhrs
-
-      git fetch origin main
-      git reset --hard origin/main
-      git clean -fd
-
-      - name: Build Frontend
-    run: |
-      cd /var/www/html/square-vhrs/frontend
-      npm install
-      npm run build
+      - name: Force Pull Latest Code
+        working-directory: /var/www/html/square-vhrs
+        run: |
+          git fetch origin main
+          git reset --hard origin/main
+          git clean -fd
 
       - name: Install Backend Dependencies
-    run: |
-      cd /var/www/html/square-vhrs/backend
-      npm install
+        working-directory: /var/www/html/square-vhrs/backend
+        run: npm install
+
+      - name: Build Frontend
+        working-directory: /var/www/html/square-vhrs/frontend
+        run: |
+          npm install
+          npm run build
 
       - name: Restart Backend
-    run: |
-      pm2 reload square-vhrs-backend || \
-      pm2 start scripts/start.js \
-        --name square-vhrs-backend \
-        -- --watch
+        working-directory: /var/www/html/square-vhrs/backend
+        env:
+          RUNNER_TRACKING_ID: ""
+        run: |
+          pm2 reload square-vhrs-backend --update-env || \
+          pm2 start scripts/start.js \
+            --name square-vhrs-backend \
+            -- --watch
 
-      pm2 save
-
-
+          pm2 save
