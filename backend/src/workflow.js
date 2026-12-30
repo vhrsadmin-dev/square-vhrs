@@ -16,11 +16,11 @@
  */
 import { pool, tx } from './db.js';
 import { tracks, dueDates, entryStarted } from './allocation.js';
+import { rulesFor, groupOf, docState } from './docrules.js';
 
 export const STAGES = { crt: 'With CRT', tl: 'With Team Lead', docs: 'Document collection', collected: 'Ready for batch', entry: 'Data entry', verify: 'In verification', qc: 'Quality control', done: 'Completed' };
 /* stage → what the other screens show on the candidate record */
 const RECORD = { crt: ['Not Started', 'Documents'], tl: ['Not Started', 'Documents'], docs: ['Pending Documents', 'Documents'], collected: ['Documents Received', 'Documents'], entry: ['Documents Received', 'Documents'], verify: ['Under Verification', 'Verification'], qc: ['QC Pending', 'QC'], done: ['Closed', 'Terminal'] };
-const DONE_DOC = new Set(['Received', 'Not needed']);
 
 export const parse = v => { try { return JSON.parse(v); } catch { return null; } };
 export const nowSql = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
@@ -115,6 +115,11 @@ const cleanChecks = L => (Array.isArray(L) ? L : []).filter(k => k && k.code && 
 export const cleanReq = L => { const seen = new Set(); return (Array.isArray(L) ? L : []).map(d => ({ key: s(d.key, 60), doc: s(d.doc, 120), checks: (Array.isArray(d.checks) ? d.checks : []).map(x => s(x, 80)).join(', ').slice(0, 500) })).filter(d => /^doc:[a-z0-9-]{1,55}$/.test(d.key) && d.doc && !seen.has(d.key) && seen.add(d.key)).slice(0, 40); };
 export const recordChecks = (id, checks, made) => checks.map((k, i) => ({ id: `CHK-${id.replace(/\D/g, '')}-${i + 1}`, code: k.code, cat: k.cat, label: k.label, status: 'Not Started', assignee: '', tat: k.tat, due: { $d: new Date(+made + k.tatd * 864e5).toISOString() }, pct: 4, attempts: 0, detail: '', form: k.form }));
 
+/** the check forms set up for a client (Client Master → Assigned checks) */
+export async function clientForms(c, client) { const [[cc]] = await c.query("SELECT doc FROM collection_docs WHERE name = 'CLIENT_CHECKS'"); return (parse(cc?.doc) || {})[client] || []; }
+/** checks a client asked for one candidate only, on top of its usual ones */
+export const addOnOf = async (c, client, forms) => { const own = await clientForms(c, client); return own.length ? forms.filter(k => !own.includes(k)) : []; };
+
 /** one new candidate: record + workflow row + required documents + history. Call inside candidateLock(). */
 export async function createCandidate(c, { fields: f, client, clientName, batchId, tat, checks, req, handover, source, channel, docsAvailable, stage, assignee, dupReason, user, task, quiet }) {
   const [ids] = await c.query("SELECT rec_key FROM candidates WHERE rec_key LIKE 'CAN-%'");
@@ -123,7 +128,7 @@ export async function createCandidate(c, { fields: f, client, clientName, batchI
   const [[mx]] = await c.query('SELECT COALESCE(MAX(pos), -1) p FROM candidates');
   const doc = { id, nw: true, by: user.name, ...recordFields(f), client, pkg: 'Selected checks', status, group, created: { $d: made.toISOString() }, source, de: assignee?.name || '', exec: '', pan: '', aad: '—',
     checks: recordChecks(id, ck, made), pct: 4, docPct: 0, done: 0, total: ck.length, result: 'N', batch: null, batchId: batchId || null, priority: 'Normal', consent: 'Pending', day: 1, tatd: days, due: { $d: new Date(+made + days * 864e5).toISOString() }, exp: '—',
-    deChecks: ck.map(k => k.form), deStatus: 'Entry Pending', docCol: {}, wfStage: stage, rev: 1, ...(dupReason ? { dupNote: dupReason } : {}) };
+    deChecks: ck.map(k => k.form), addOn: await addOnOf(c, client, ck.map(k => k.form)), deStatus: 'Entry Pending', docCol: {}, wfStage: stage, rev: 1, ...(dupReason ? { dupNote: dupReason } : {}) };
   await c.query('INSERT INTO candidates (rec_key, pos, doc, deleted, updated_by) VALUES (?,?,?,0,?)', [id, mx.p + 1, JSON.stringify(doc), user.id]);
   const w = { cand_id: id, name: doc.name.slice(0, 255), client_code: client, client_name: s(clientName, 255), mobile: f.contact || null, email: f.email || null, emp_code: f.emp || null, batch_id: batchId || null, task_id: task || null, handover_id: handover || null, source, channel: channel || null, docs_available: docsAvailable ? 1 : 0, stage, ...tracks(stage, { docs_available: docsAvailable }), ...(await dueDates(c, 'crt', stage)),
     created_by: user.id, created_name: user.name, created_at: at, updated_by: user.id, updated_name: user.name, updated_at: at,
@@ -145,11 +150,13 @@ export const candidateLock = oneAtATime('square_new_candidate', 'The server is b
 export const allocationLock = oneAtATime('square_allocation', 'Someone else is allocating cases right now. Try again.');
 
 /* ---------------------------------------------------------------- required documents */
+export const docName = (key, name) => (key === 'doc:relieving-letter' ? 'Relieving / experience letter' : name);
 export async function setRequired(c, id, req, user) {
+  const [[w]] = await c.query('SELECT client_code FROM wf_candidates WHERE cand_id = ?', [id]), rule = await rulesFor(c, w && w.client_code);
   const [cur] = await c.query('SELECT doc_key, status FROM wf_documents WHERE cand_id = ?', [id]), have = new Map(cur.map(r => [r.doc_key, r])), want = new Set(req.map(d => d.key));
   for (const d of req) {
     if (have.has(d.key)) await c.query('UPDATE wf_documents SET checks = ? WHERE cand_id = ? AND doc_key = ?', [d.checks, id, d.key]);
-    else await c.query("INSERT INTO wf_documents (cand_id, doc_key, doc_name, checks, status, updated_by, updated_name, updated_at) VALUES (?,?,?,?,'Pending',?,?,?)", [id, d.key, d.doc, d.checks, user.id, user.name, nowSql()]);
+    else await c.query("INSERT INTO wf_documents (cand_id, doc_key, doc_name, checks, rule, grp, status, updated_by, updated_name, updated_at) VALUES (?,?,?,?,?,?,'Pending',?,?,?)", [id, d.key, docName(d.key, d.doc), d.checks, rule(d.key), groupOf(d.key), user.id, user.name, nowSql()]);
   }
   for (const k of have.keys()) if (!want.has(k)) await c.query('DELETE FROM wf_documents WHERE cand_id = ? AND doc_key = ?', [id, k]);
 }
@@ -162,13 +169,13 @@ export async function refreshDocs(c, w, user) {
     const to = n.get(d.doc_key) ? 'Received' : d.status === 'Received' ? 'Pending' : d.status;
     if (to !== d.status) { d.status = to; await c.query('UPDATE wf_documents SET status = ?, updated_by = ?, updated_name = ?, updated_at = ? WHERE cand_id = ? AND doc_key = ?', [to, user?.id || null, user?.name || 'Candidate (upload link)', nowSql(), w.cand_id, d.doc_key]); }
   }
-  const done = docs.filter(d => DONE_DOC.has(d.status)).length, all = done === docs.length;
-  await patchRecord(c, w.cand_id, d => { d.docCol = Object.fromEntries([...n].map(([k, v]) => [k, { ...((d.docCol || {})[k] || {}), n: v }])); d.docPct = docs.length ? Math.round(done / docs.length * 100) : 100; });
+  const st = docState(docs), all = st.complete, unsorted = n.get('doc:unsorted') || 0; n.delete('doc:unsorted');
+  await patchRecord(c, w.cand_id, d => { d.docCol = Object.fromEntries([...n].map(([k, v]) => [k, { ...((d.docCol || {})[k] || {}), n: v }])); d.docPct = all ? 100 : Math.round(st.received / st.need * 100); });
   if (all && !w.docs_done_at) {
     w.docs_done_at = nowSql(); await c.query('UPDATE wf_candidates SET docs_done_at = ? WHERE cand_id = ?', [w.docs_done_at, w.cand_id]);
-    if (docs.length) await event(c, { cand: w.cand_id, action: 'All documents received', note: `${w.name} · ${docs.length} documents. Check them and submit them to the Team Lead.`, target: w.stage === 'docs' && w.assigned_to !== user?.id ? w.assigned_to : null, act: '-', user });
+    if (docs.length) await event(c, { cand: w.cand_id, action: st.optional.length ? 'Mandatory documents received' : 'All documents received', note: `${w.name} · ${st.received} document${st.received === 1 ? '' : 's'} in${st.optional.length ? `, optional ones open: ${st.optional.join(', ')}` : ''}`, target: ['docs', 'entry'].includes(w.stage) && w.assigned_to !== user?.id ? w.assigned_to : null, act: '-', user });
   } else if (!all && w.docs_done_at) { w.docs_done_at = null; await c.query('UPDATE wf_candidates SET docs_done_at = NULL WHERE cand_id = ?', [w.cand_id]); }
-  return { docs, all };
+  return { docs, all, st, unsorted };
 }
 /** called by routes/documents.js and routes/uploadlinks.js after a file was added or removed */
 export async function filesChanged(candId, checkKey, user, action, fileName) {
@@ -177,9 +184,11 @@ export async function filesChanged(candId, checkKey, user, action, fileName) {
     const [[w]] = await c.query('SELECT * FROM wf_candidates WHERE cand_id = ? FOR UPDATE', [candId]);
     if (!w) return;
     const [[d]] = await c.query('SELECT doc_name FROM wf_documents WHERE cand_id = ? AND doc_key = ?', [candId, checkKey]);
-    await event(c, { cand: candId, action, note: `${d ? d.doc_name : 'Other file'} · ${fileName}`, user });
+    await event(c, { cand: candId, action, note: `${d ? d.doc_name : checkKey === 'doc:unsorted' ? 'To be sorted' : 'Other file'} · ${fileName}`, user });
     if (w.stage === 'entry') await entryStarted(c, candId);
     await refreshDocs(c, w, user);
+    /* a document that was still open when the case went on: tell the people who verify it */
+    if (!user && w.stage === 'verify') { const [K] = await c.query("SELECT DISTINCT assigned_to id FROM wf_checks WHERE cand_id = ? AND stage <> 'done' AND assigned_to IS NOT NULL", [candId]); for (const k of K) await event(c, { cand: candId, action: 'The candidate sent another document', note: `${w.name} · ${d ? d.doc_name : fileName}`, target: k.id }); }
   });
 }
 /** may this person change this candidate's files now? → error text or null */
@@ -199,10 +208,10 @@ export async function fileGuard(candId, user, acts) {
 export async function openItems(c, w) {
   const [[r]] = await c.query('SELECT doc FROM candidates WHERE rec_key = ? AND deleted = 0', [w.cand_id]), d = parse(r?.doc) || {};
   const { e } = readFields(typedFields(d), true);
-  const [docs] = await c.query('SELECT doc_name, status FROM wf_documents WHERE cand_id = ?', [w.cand_id]);
+  const [docs] = await c.query('SELECT doc_key, doc_name, status, rule, grp FROM wf_documents WHERE cand_id = ? ORDER BY doc_name', [w.cand_id]), st = docState(docs);
   const [[fd]] = await c.query("SELECT doc FROM collection_docs WHERE name = 'FORM_DATA'"), forms = parse(fd?.doc) || {};
   /* the check forms Data Entry can open: the candidate's checks that the client still has (Client Master → Assigned checks) */
-  const [[cc]] = await c.query("SELECT doc FROM collection_docs WHERE name = 'CLIENT_CHECKS'"), ofClient = (parse(cc?.doc) || {})[w.client_code] || [];
-  const keys = (Array.isArray(d.deChecks) ? d.deChecks : []).filter(k => ofClient.includes(k));
-  return { details: Object.values(e), documents: docs.filter(x => !DONE_DOC.has(x.status)).map(x => x.doc_name), checks: keys.length ? keys.filter(k => !forms[`${w.cand_id}:${k}`]) : ['none'], formsDone: keys.filter(k => forms[`${w.cand_id}:${k}`]).length, formsAll: keys.length };
+  const ofClient = await clientForms(c, w.client_code);
+  const keys = (Array.isArray(d.deChecks) ? d.deChecks : []).filter(k => ofClient.includes(k) || (d.addOn || []).includes(k));
+  return { details: Object.values(e), documents: st.miss, optional: st.optional, checks: keys.length ? keys.filter(k => !forms[`${w.cand_id}:${k}`]) : ['none'], formsDone: keys.filter(k => forms[`${w.cand_id}:${k}`]).length, formsAll: keys.length };
 }

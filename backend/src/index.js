@@ -38,6 +38,7 @@ import { casesRouter } from './routes/cases.js';
 import { portalRouter } from './routes/portal.js';
 import { clientGate } from './clientaccess.js';
 import { startFollowUps } from './followups.js';
+import { deskRouter } from './routes/desk.js';
 import { migrateAtStart, dbReady, dbProblem } from './migrations.js';
 import { startTempTeamTimer } from './teamtemp.js';
 
@@ -93,6 +94,7 @@ app.use('/api', requireAuth, accountsRouter);
 app.use('/api', requireAuth, rbacRouter);              // roles and permissions (User Management → Roles & Permissions)
 app.use('/api', requireAuth, clientsRouter);           // Client Master
 app.use('/api', requireAuth, workflowRouter);          // CRT → Team Lead → Document collection → Data entry
+app.use('/api', requireAuth, deskRouter);              // client email checkpoint, my work (dashboard), deputy, mandatory documents
 app.use('/api', requireAuth, portalRouter);            // cases shared by a client in the portal
 app.use('/api', requireAuth, casesRouter);             // verification teams → insufficiency → QC → reports
 app.use('/api', requireAuth, escalationsRouter);

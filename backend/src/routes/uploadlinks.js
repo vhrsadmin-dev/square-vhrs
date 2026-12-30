@@ -9,7 +9,8 @@
    Candidate (no sign-in, the link's token is the key):
      GET    /u/:token                                the upload page (plain HTML, works on a phone)
      GET    /api/public/upload/:token                what to upload and what is already uploaded
-     POST   /api/public/upload/:token/files          { key, name, type, data }   one file (PDF or image, ≤ 10 MB)
+     POST   /api/public/upload/:token/files          { key, name, data }   one PDF or image (≤ 10 MB) or a ZIP (≤ 40 MB).
+                                                     key "doc:unsorted": everything together, Data Entry sorts it
      DELETE /api/public/upload/:token/files/:id      remove a file this link uploaded (until submitted)
      POST   /api/public/upload/:token/submit         "I have uploaded everything"
 
@@ -19,14 +20,15 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { pool } from '../db.js';
-import { filesChanged, event } from '../workflow.js';
+import { filesChanged, event, fail } from '../workflow.js';
+import { UNSORTED, unpack, store } from '../docfiles.js';
+import { docState } from '../docrules.js';
 import { seal, open } from '../zoho.js';
 
 export const uploadLinksRouter = Router();      // behind requireAuth
 export const uploadPublicRouter = Router();     // no sign-in
 
-const MAX = 10 * 1024 * 1024, MAX_FILES = 100;
-const OK_TYPES = /^(image\/(png|jpe?g|webp|bmp|tiff?)|application\/pdf)$/;
+const MAX_FILES = 100;
 const KEY_RE = /^doc:[a-z0-9-]{1,55}$/;
 const sha = t => crypto.createHash('sha256').update(String(t)).digest('hex');
 const TOKEN_RE = /^[A-Za-z0-9_-]{40,64}$/;
@@ -75,7 +77,8 @@ export const linkUrl = l => { try { return l && l.url_enc ? open(l.url_enc) : ''
 export async function latestLink(cand) { await ensureUploadTables(); const [[l]] = await pool.query('SELECT * FROM upload_links WHERE cand_id = ? ORDER BY id DESC LIMIT 1', [cand]); return l || null; }
 export async function publicLinkView(l) {
   const docs = parseDocs(l.docs), have = await uploadedKeys(l.cand_id, docs.map(d => d.key));
-  return { id: l.id, status: linkStatus(l, docs.length, docs.filter(d => have.get(d.key)).length), createdAt: utc(l.created_at), expiresAt: utc(l.expires_at), sentTo: l.sent_to, sentAt: utc(l.sent_at),
+  const [[w]] = await pool.query('SELECT docs_done_at FROM wf_candidates WHERE cand_id = ?', [l.cand_id]);
+  return { id: l.id, status: linkStatus(l, docs.length, w && w.docs_done_at ? docs.length : docs.filter(d => have.get(d.key)).length), createdAt: utc(l.created_at), expiresAt: utc(l.expires_at), sentTo: l.sent_to, sentAt: utc(l.sent_at),
     openedAt: utc(l.opened_at), lastUploadAt: utc(l.last_upload_at), uploads: l.upload_count, submittedAt: utc(l.submitted_at), revokedAt: utc(l.revoked_at),
     needed: docs.length, done: docs.filter(d => have.get(d.key)).length, batch: l.batch_id, by: l.created_by_name, reminders: l.reminders || 0, remindedAt: utc(l.reminded_at), remindError: l.remind_error || '', canResend: !!l.url_enc };
 }
@@ -150,47 +153,51 @@ async function linkOf(req, res) {
   if (utc(l.expires_at) < new Date()) { res.status(410).json({ error: 'This link has expired. Ask Voltech for a new one.', code: 'expired' }); return null; }
   return l;
 }
+/* what this candidate is asked for now: the case's own list (documents can be added or set to “not needed” after the link was sent) */
+async function wanted(l) {
+  const [rows] = await pool.query("SELECT doc_key, doc_name, checks, status, rule, grp FROM wf_documents WHERE cand_id = ? AND status <> 'Not needed' ORDER BY rule = 'opt', rule = 'any', doc_name", [l.cand_id]);
+  if (!rows.length) return { docs: parseDocs(l.docs).map(d => ({ ...d, rule: 'must' })), state: null };
+  return { docs: rows.map(d => ({ key: d.doc_key, doc: d.doc_name, checks: String(d.checks || '').split(', ').filter(Boolean), rule: d.rule, asked: d.status === 'Requested' })), state: docState(rows) };
+}
+/* until the case is with the verification teams; later only when a document is still open */
+async function closed(l) {
+  const [[w]] = await pool.query('SELECT stage FROM wf_candidates WHERE cand_id = ?', [l.cand_id]); if (!w || ['crt', 'tl', 'docs', 'collected', 'entry'].includes(w.stage)) return false;
+  if (w.stage !== 'verify') return true; const [[n]] = await pool.query("SELECT COUNT(*) n FROM wf_documents WHERE cand_id = ? AND (status = 'Requested' OR (rule = 'must' AND status = 'Pending'))", [l.cand_id]); return !+n.n;
+}
 uploadPublicRouter.get('/public/upload/:token', async (req, res) => {
   const l = await linkOf(req, res); if (!l) return;
   if (!l.opened_at) await pool.query('UPDATE upload_links SET opened_at = UTC_TIMESTAMP() WHERE id = ?', [l.id]);
-  const docs = parseDocs(l.docs);
-  const [files] = docs.length ? await pool.query(`SELECT d.id, d.check_key k, d.file_name name, d.size_bytes size, d.uploaded_at at, (f.link_id IS NOT NULL) mine
-    FROM documents d LEFT JOIN upload_link_files f ON f.doc_id = d.id AND f.link_id = ? WHERE d.cand_id = ? AND d.check_key IN (?) ORDER BY d.id`, [l.id, l.cand_id, docs.map(d => d.key)]) : [[]];
+  const { docs, state } = await wanted(l), keys = [...docs.map(d => d.key), UNSORTED];
+  const [files] = await pool.query(`SELECT d.id, d.check_key k, d.file_name name, d.size_bytes size, d.uploaded_at at, (f.link_id IS NOT NULL) mine
+    FROM documents d LEFT JOIN upload_link_files f ON f.doc_id = d.id AND f.link_id = ? WHERE d.cand_id = ? AND d.check_key IN (?) ORDER BY d.id`, [l.id, l.cand_id, keys]), show = k => files.filter(f => f.k === k).map(f => ({ id: f.id, name: f.name, size: f.size, at: utc(f.at), mine: !!f.mine }));
   res.set('Cache-Control', 'no-store');
   res.json({
     name: String(l.cand_name || '').split(' ')[0] || 'there', client: l.client_name || '', expiresAt: utc(l.expires_at), submittedAt: utc(l.submitted_at),
-    docs: docs.map(d => ({ key: d.key, doc: d.doc, checks: d.checks, files: files.filter(f => f.k === d.key).map(f => ({ id: f.id, name: f.name, size: f.size, at: utc(f.at), mine: !!f.mine })) })),
+    missing: state ? state.miss : [], together: show(UNSORTED), docs: docs.map(d => ({ key: d.key, doc: d.doc, checks: d.checks, rule: d.rule, asked: !!d.asked, files: show(d.key) })),
   });
 });
 uploadPublicRouter.post('/public/upload/:token/files', async (req, res) => {
   const l = await linkOf(req, res); if (!l) return;
-  const [[wf]] = await pool.query('SELECT stage FROM wf_candidates WHERE cand_id = ?', [l.cand_id]);
-  if (wf && !['crt', 'tl', 'docs'].includes(wf.stage)) return res.status(410).json({ error: 'Your documents are complete and being verified. Contact Voltech if something must be changed.' });
+  if (await closed(l)) return res.status(410).json({ error: 'Your documents are complete and being verified. Contact Voltech if something must be changed.' });
   if (limited(`link:${l.id}`, 60, 10 * 60e3)) return res.status(429).json({ error: 'Too many uploads in a short time — wait a few minutes.' });
-  const { key, name, type, data } = req.body || {};
-  const doc = parseDocs(l.docs).find(d => d.key === key);
-  if (!doc) return res.status(400).json({ error: 'Choose which document this file is.' });
-  if (!OK_TYPES.test(type || '')) return res.status(400).json({ error: 'Upload a PDF or a photo (JPG, PNG, WEBP).' });
-  const buf = Buffer.from(String(data || '').replace(/^data:[^,]*,/, ''), 'base64');
-  if (!buf.length) return res.status(400).json({ error: 'The file is empty.' });
-  if (buf.length > MAX) return res.status(413).json({ error: 'Files can be up to 10 MB.' });
-  /* the file must really be a PDF or an image (magic bytes), whatever its name says */
-  const sig = buf.subarray(0, 12).toString('hex');
-  const real = /^25504446/.test(sig) ? 'pdf' : /^ffd8ff/.test(sig) ? 'jpg' : /^89504e47/.test(sig) ? 'png' : /^52494646.{8}57454250/.test(sig) ? 'webp' : /^424d/.test(sig) ? 'bmp' : /^(49492a00|4d4d002a)/.test(sig) ? 'tif' : '';
-  if (!real) return res.status(400).json({ error: 'This file isn’t a readable PDF or image.' });
-  const [[{ n }]] = await pool.query('SELECT COUNT(*) n FROM upload_link_files WHERE link_id = ?', [l.id]);
-  if (n >= MAX_FILES) return res.status(400).json({ error: 'This link has reached its upload limit. Contact Voltech.' });
-  const safe = String(name || `document.${real}`).replace(/[\\/\r\n\0]/g, '_').slice(0, 200);
-  const [r] = await pool.query('INSERT INTO documents (cand_id, check_key, file_name, mime_type, size_bytes, content, uploaded_by) VALUES (?,?,?,?,?,?,NULL)', [l.cand_id, key, safe, type, buf.length, buf]);
-  await filesChanged(l.cand_id, key, null, 'Document uploaded', safe);
-  await pool.query('INSERT INTO upload_link_files (link_id, doc_id) VALUES (?,?)', [l.id, r.insertId]);
-  await pool.query('UPDATE upload_links SET upload_count = upload_count + 1, last_upload_at = UTC_TIMESTAMP(), submitted_at = NULL WHERE id = ?', [l.id]);
-  res.json({ file: { id: r.insertId, name: safe, size: buf.length, at: new Date(), mine: true } });
+  const { key, name, data } = req.body || {};
+  if (key !== UNSORTED && !(await wanted(l)).docs.some(d => d.key === key)) return res.status(400).json({ error: 'Choose which document this file is.' });
+  try {
+    const { files, skipped } = unpack(name, Buffer.from(String(data || '').replace(/^data:[^,]*,/, ''), 'base64'));
+    const [[{ n }]] = await pool.query('SELECT COUNT(*) n FROM upload_link_files WHERE link_id = ?', [l.id]);
+    if (n + files.length > MAX_FILES) fail(400, 'This link has reached its upload limit. Contact Voltech.');
+    const ids = await store(pool, l.cand_id, key, files, null);
+    await pool.query('INSERT INTO upload_link_files (link_id, doc_id) VALUES ?', [ids.map(id => [l.id, id])]);
+    await pool.query('UPDATE upload_links SET upload_count = upload_count + ?, last_upload_at = UTC_TIMESTAMP(), submitted_at = NULL WHERE id = ?', [files.length, l.id]);
+    await filesChanged(l.cand_id, key, null, 'Document uploaded', files.length > 1 ? `${files.length} files from ${String(name || 'a ZIP file').slice(0, 120)}` : files[0].name);
+    res.json({ files: ids.length, skipped });
+  } catch (e) { if (!e.status) throw e; res.status(e.status).json({ error: e.message }); }
 });
 uploadPublicRouter.delete('/public/upload/:token/files/:id', async (req, res) => {
   const l = await linkOf(req, res); if (!l) return;
   const [[f]] = await pool.query('SELECT doc_id FROM upload_link_files WHERE link_id = ? AND doc_id = ?', [l.id, +req.params.id]);
   if (!f) return res.status(404).json({ error: 'You can only remove files you uploaded with this link.' });
+  if (await closed(l)) return res.status(410).json({ error: 'Your documents are being verified. Contact Voltech if something must be changed.' });
   const [[gone]] = await pool.query('SELECT check_key, file_name FROM documents WHERE id = ?', [f.doc_id]);
   await pool.query('DELETE FROM documents WHERE id = ? AND cand_id = ?', [f.doc_id, l.cand_id]);
   if (gone) await filesChanged(l.cand_id, gone.check_key, null, 'Document removed', gone.file_name);
@@ -204,7 +211,7 @@ uploadPublicRouter.post('/public/upload/:token/submit', async (req, res) => {
   if (!n) return res.status(400).json({ error: 'Upload at least one document first.' });
   await pool.query('UPDATE upload_links SET submitted_at = UTC_TIMESTAMP() WHERE id = ?', [l.id]);
   const [[w]] = await pool.query('SELECT * FROM wf_candidates WHERE cand_id = ?', [l.cand_id]);
-  if (w) await event(pool, { cand: l.cand_id, action: 'Documents submitted by the candidate', note: w.name, target: w.stage === 'docs' ? w.assigned_to : null, act: '-', by: 'Candidate (upload link)' });
+  if (w) await event(pool, { cand: l.cand_id, action: 'Documents submitted by the candidate', note: w.name, target: ['docs', 'entry'].includes(w.stage) ? w.assigned_to : null, act: '-', by: 'Candidate (upload link)' });
   res.json({ ok: true });
 });
 
@@ -226,7 +233,7 @@ const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta n
 .doc b{font-size:15px}.doc .for{color:#64748b;font-size:12.5px;margin-top:2px}.st{font-size:12px;font-weight:700;padding:3px 10px;border-radius:99px;white-space:nowrap}
 .st.ok{background:#dcfce7;color:#166534}.st.wait{background:#fef3c7;color:#92400e}
 .btn{display:inline-flex;align-items:center;gap:6px;border:1px solid #cbd5e1;background:#fff;border-radius:10px;padding:9px 14px;font:inherit;font-weight:600;cursor:pointer;color:#0f172a}
-.btn.p{background:#f97316;border-color:#f97316;color:#fff}.btn:disabled{opacity:.55;cursor:not-allowed}.btn:focus-visible{outline:3px solid #93c5fd;outline-offset:2px}
+.btn.p{background:#c2410c;border-color:#c2410c;color:#fff}h2{font-size:17px;margin:0 0 6px}.big{border:2px solid #0f1f4b}.big p{margin:0 0 12px;color:#475569}.need{list-style:none;margin:0;padding:0}.need li{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid #e2e8f0}.need li:first-child{border-top:0}.need span{color:#64748b;font-size:13px;text-align:right}.need .got span{color:#166534;font-weight:700}.need i,.doc i{color:#c2410c;font-style:normal}summary{cursor:pointer;font-weight:600}.doc{border-top:1px solid #e2e8f0;padding:12px 0;margin-top:12px}.doc+.doc{margin-top:0}.btn:disabled{opacity:.55;cursor:not-allowed}.btn:focus-visible{outline:3px solid #93c5fd;outline-offset:2px}
 .files{margin-top:10px;display:flex;flex-direction:column;gap:6px}.f{display:flex;align-items:center;justify-content:space-between;gap:8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:7px 10px;font-size:13.5px}
 .f span{overflow-wrap:anywhere}.x{border:0;background:none;color:#b91c1c;cursor:pointer;font:inherit;font-size:13px;font-weight:600;padding:4px}
 .msg{padding:12px 14px;border-radius:12px;margin-bottom:14px;font-size:14px}.msg.bad{background:#fee2e2;color:#991b1b}.msg.ok{background:#dcfce7;color:#14532d}.msg.info{background:#e0f2fe;color:#075985}
@@ -235,7 +242,7 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
 </style></head><body><main class="w" id="app" aria-live="polite"><div class="card">Loading…</div></main>
 <script>
 (function(){
-  var token = location.pathname.split('/').filter(Boolean).pop(), api = '/api/public/upload/' + encodeURIComponent(token), S = null, busy = {};
+  var token = location.pathname.split('/').filter(Boolean).pop(), api = '/api/public/upload/' + encodeURIComponent(token), S = null, busy = {}, openOne = false;
   var $ = function(s){ return document.querySelector(s); };
   function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
   function size(n){ return n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; }
@@ -244,33 +251,32 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
   var note = '';
   function paint(){
     if (!S) return;
-    var done = S.docs.filter(function(d){ return d.files.length; }).length, all = S.docs.length, exp = new Date(S.expiresAt);
-    $('#app').innerHTML = '<header class="hd"><small>Background verification</small><h1>Hi ' + esc(S.name) + ', please upload your documents</h1><p>' + (S.client ? 'For your verification with ' + esc(S.client) + '. ' : '') + 'PDF or a clear photo, up to 10 MB each. This link works until ' + exp.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) + '.</p></header>'
+    var exp = new Date(S.expiresAt), T = S.together, all = T.concat.apply(T, S.docs.map(function(d){ return d.files; })), mine = all.some(function(f){ return f.mine; }), asked = S.docs.filter(function(d){ return d.asked && !d.files.length; });
+    var fileRow = function(f){ return '<div class="f"><span>' + esc(f.name) + ' · ' + size(f.size) + '</span>' + (f.mine && !S.submittedAt ? '<button class="x" data-del="' + f.id + '" aria-label="Remove ' + esc(f.name) + '">Remove</button>' : '') + '</div>'; };
+    var pick = function(key, label, main){ return '<label class="btn' + (main ? ' p' : '') + '"' + (busy[key] ? ' aria-disabled="true"' : '') + '>' + (busy[key] ? 'Uploading…' : label) + '<input type="file" accept="application/pdf,image/*,.zip,application/zip" data-key="' + esc(key) + '" multiple ' + (busy[key] ? 'disabled' : '') + '></label>' + (busy[key] ? '<div class="prog">' + esc(busy[key]) + '</div>' : ''); };
+    var one = S.docs.filter(function(d){ return d.rule === 'any'; }).length > 1;
+    $('#app').innerHTML = '<header class="hd"><small>Background verification</small><h1>Hi ' + esc(S.name) + ', please upload your documents</h1><p>' + (S.client ? 'For your verification with ' + esc(S.client) + '. ' : '') + 'This link works until ' + exp.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) + '.</p></header>'
       + (note ? note : '')
-      + '<div class="card"><div class="row"><b>' + done + ' of ' + all + ' documents uploaded</b>' + (S.submittedAt ? '<span class="st ok">Submitted</span>' : '') + '</div><div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="' + all + '" aria-valuenow="' + done + '"><i style="width:' + (all ? Math.round(done / all * 100) : 0) + '%"></i></div></div>'
-      + S.docs.map(function(d, i){
-          return '<section class="card doc"><div class="row"><div><b>' + (i + 1) + '. ' + esc(d.doc) + '</b>' + (d.checks && d.checks.length ? '<div class="for">For: ' + esc(d.checks.join(', ')) + '</div>' : '') + '</div>'
-            + '<span class="st ' + (d.files.length ? 'ok">Uploaded' : 'wait">Needed') + '</span></div>'
-            + '<div class="files">' + d.files.map(function(f){ return '<div class="f"><span>' + esc(f.name) + ' · ' + size(f.size) + '</span>' + (f.mine && !S.submittedAt ? '<button class="x" data-del="' + f.id + '" aria-label="Remove ' + esc(f.name) + '">Remove</button>' : '') + '</div>'; }).join('') + '</div>'
-            + '<div style="margin-top:10px"><label class="btn' + (d.files.length ? '' : ' p') + '"' + (busy[d.key] ? ' aria-disabled="true"' : '') + '>' + (busy[d.key] ? 'Uploading…' : d.files.length ? 'Add another file' : 'Upload') + '<input type="file" accept="application/pdf,image/*" capture="environment" data-key="' + esc(d.key) + '" multiple ' + (busy[d.key] ? 'disabled' : '') + '></label>'
-            + (busy[d.key] ? '<div class="prog">' + esc(busy[d.key]) + '</div>' : '') + '</div></section>';
-        }).join('')
-      + '<div class="card"><div class="row"><span>' + (done < all ? 'Upload what you have now — you can come back with this link for the rest.' : 'Everything is uploaded. Press Submit so Voltech knows you are done.') + '</span><button class="btn p" id="submit" ' + (!S.docs.some(function(d){ return d.files.some(function(f){ return f.mine; }); }) ? 'disabled' : '') + '>' + (S.submittedAt ? 'Submitted · send again' : 'Submit') + '</button></div></div>'
-      + '<p class="ft">Your files go only to Voltech HR Services for your background verification. Don’t share this link.</p>';
+      + (asked.length ? '<div class="msg info"><b>We still need:</b> ' + esc(asked.map(function(d){ return d.doc; }).join(', ')) + '</div>' : '')
+      + '<section class="card"><h2>What we need</h2><ul class="need">' + S.docs.map(function(d){ return '<li class="' + (d.files.length ? 'got' : '') + '"><b>' + esc(d.doc) + (d.rule === 'must' ? ' <i title="Mandatory">★</i>' : '') + '</b><span>' + (d.files.length ? 'Received' : d.rule === 'must' ? 'Mandatory' : d.rule === 'any' && one ? 'One of these is enough' : 'If you have it') + '</span></li>'; }).join('') + '</ul></section>'
+      + '<section class="card big"><h2>Send everything together</h2><p>Several photos, one PDF or a ZIP file. You don’t have to name or separate the documents; we sort them.</p>' + pick('doc:unsorted', T.length ? 'Add more files' : 'Choose files', !S.submittedAt || !T.length) + '<div class="files">' + T.map(fileRow).join('') + '</div></section>'
+      + '<details class="card"' + (openOne ? ' open' : '') + ' id="one"><summary>Or upload each document separately</summary>' + S.docs.map(function(d){ return '<div class="doc"><div class="row"><b>' + esc(d.doc) + (d.rule === 'must' ? ' <i>★</i>' : '') + '</b><div>' + pick(d.key, d.files.length ? 'Add another file' : 'Upload') + '</div></div><div class="files">' + d.files.map(fileRow).join('') + '</div></div>'; }).join('') + '</details>'
+      + '<div class="card"><div class="row"><span>' + (S.submittedAt ? 'You have submitted your documents. You can still add files.' : mine ? 'Finished for now? Press Submit so Voltech knows. You can come back with this link to add more.' : 'Choose your files first, then press Submit.') + '</span><button class="btn p" id="submit" ' + (!mine || S.submittedAt ? 'disabled' : '') + '>' + (S.submittedAt ? 'Submitted' : 'Submit') + '</button></div></div>'
+      + '<p class="ft">PDF or a clear photo up to 10 MB each, ZIP up to 40 MB. Your files go only to Voltech HR Services for your background verification. Don’t share this link.</p>';
   }
   function fail(e){ $('#app').innerHTML = '<div class="msg bad" role="alert">' + esc(e.message) + '</div>'; }
   function load(){ return call('').then(function(j){ S = j; paint(); }); }
   function readFile(f){ return new Promise(function(ok, no){ var r = new FileReader(); r.onload = function(){ ok(r.result); }; r.onerror = function(){ no(new Error('Could not read ' + f.name)); }; r.readAsDataURL(f); }); }
   document.addEventListener('change', function(e){
     var el = e.target; if (!el.dataset || !el.dataset.key) return;
-    var key = el.dataset.key, files = Array.prototype.slice.call(el.files || []); el.value = '';
-    var okF = files.filter(function(f){ if (f.size > 10485760) { note = '<div class="msg bad" role="alert">' + esc(f.name) + ' is larger than 10 MB.</div>'; return false; } if (!/^(image\\/|application\\/pdf)/.test(f.type)) { note = '<div class="msg bad" role="alert">' + esc(f.name) + ' isn’t a PDF or a photo.</div>'; return false; } return true; });
+    openOne = !!($('#one') && $('#one').open); var key = el.dataset.key, files = Array.prototype.slice.call(el.files || []); el.value = '';
+    var okF = files.filter(function(f){ var zip = /\\.zip$/i.test(f.name); if (f.size > (zip ? 41943040 : 10485760)) { note = '<div class="msg bad" role="alert">' + esc(f.name) + ' is larger than ' + (zip ? 40 : 10) + ' MB.</div>'; return false; } if (!zip && f.type && !/^(image\\/|application\\/pdf)/.test(f.type)) { note = '<div class="msg bad" role="alert">' + esc(f.name) + ' isn’t a PDF, a photo or a ZIP file.</div>'; return false; } return true; });
     if (!okF.length) { paint(); return; }
     var i = 0;
     (function next(){
       if (i >= okF.length) { busy[key] = ''; note = '<div class="msg ok" role="status">Uploaded. Thank you!</div>'; return load(); }
       var f = okF[i++]; busy[key] = 'Uploading ' + f.name + ' (' + i + ' of ' + okF.length + ')…'; paint();
-      readFile(f).then(function(data){ return call('/files', { method: 'POST', body: { key: key, name: f.name, type: f.type, data: data } }); })
+      readFile(f).then(function(data){ return call('/files', { method: 'POST', body: { key: key, name: f.name, data: data } }); })
         .then(next, function(err){ busy[key] = ''; note = '<div class="msg bad" role="alert">' + esc(f.name) + ': ' + esc(err.message) + '</div>'; load(); });
     })();
   });

@@ -1,29 +1,36 @@
 /* Automatic follow-ups (checked every 5 minutes)
      candidates   a reminder with the same upload link every 24 hours, until everything is uploaded, the documents are submitted, or it is switched off
      employers …  a follow-up of the verification email every 1–7 days, until an answer arrives
+     client mails every client email needs an action: an alert to the CRT person, then to the Operations Head and Admin (src/mailwatch.js)
      answers      a reply in the sender's mailbox moves the check to "confirmation received" by itself */
 import { pool, tx } from './db.js';
 import { nowSql, event } from './workflow.js';
 import { setCheck, confirmName } from './casework.js';
 import { sendWork } from './workmail.js';
+import { docState } from './docrules.js';
+import { watchMails } from './mailwatch.js';
 import { ensureUploadTables, linkUrl } from './routes/uploadlinks.js';
 
 const DAY = 86400e3, sql = d => new Date(d).toISOString().slice(0, 19).replace('T', ' ');
 const when = s => new Date(`${String(s).replace(' ', 'T')}Z`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: process.env.APP_TZ || 'Asia/Kolkata' });
 
-/** email the upload link; kind: first · again · reminder */
-export async function sendLinkMail(uid, link, w, kind) {
-  const [docs] = await pool.query("SELECT doc_name, status FROM wf_documents WHERE cand_id = ? AND status <> 'Not needed' ORDER BY doc_name", [w.cand_id]), left = docs.filter(d => d.status !== 'Received'), L = left.length ? left : docs;
-  const [[l]] = await pool.query('SELECT expires_at FROM upload_links WHERE id = ?', [link.id]), first = String(w.name).split(' ')[0];
-  const text = `Dear ${first},\n\n${kind === 'reminder' ? 'This is a reminder: we are still waiting for the documents below for your background verification' : 'Please upload the documents below for your background verification'}${w.client_name ? ` with ${w.client_name}` : ''}.\n\n${L.map(d => `- ${d.doc_name}`).join('\n')}\n\nUpload them here:\n${link.url}\n\nThe link works until ${when(l.expires_at)}. A PDF or a clear photo of each document is fine, up to 10 MB each. You can come back to the same link to add more, and press Submit when you are done.\n\nRegards,\nVoltech HR Services, BGV team`;
-  const r = await sendWork(uid, { to: w.email, subject: `${kind === 'reminder' ? 'Reminder: documents' : 'Documents'} for your background verification${w.client_name ? ` (${w.client_name})` : ''}`, text, context: `upload-link:${w.cand_id}` });
-  if (kind !== 'reminder' && r.ok) await pool.query('UPDATE upload_links SET sent_to = ?, sent_at = UTC_TIMESTAMP(), reminded_at = NULL, remind_error = NULL WHERE id = ?', [w.email, link.id]);
+/** email the upload link, always one email for everything that is open; kind: first · again · reminder · request (o.keys: the documents asked for, o.note: a line from us) */
+export async function sendLinkMail(uid, link, w, kind, o = {}) {
+  const [docs] = await pool.query("SELECT doc_key, doc_name, status, rule, grp FROM wf_documents WHERE cand_id = ? AND status <> 'Not needed' ORDER BY doc_name", [w.cand_id]), st = docState(docs), open = docs.filter(d => d.status !== 'Received'), first = String(w.name).split(' ')[0];
+  const ask = o.keys && o.keys.length ? docs.filter(d => o.keys.includes(d.doc_key)) : kind === 'request' || (kind === 'reminder' && w.stage !== 'docs') ? open.filter(d => d.status === 'Requested') : null;
+  const must = open.filter(d => d.rule === 'must').map(d => `- ${d.doc_name} *`), any = st.missKeys.length ? st.miss.filter(m => m.includes(' or ') || !docs.some(d => d.rule === 'must' && d.doc_name === m)).map(m => `- ${m} *${m.includes(' or ') ? ' (one is enough)' : ''}`) : [], opt = st.optional.map(n => `- ${n}`);
+  const list = ask && ask.length ? ask.map(d => `- ${d.doc_name}`).join('\n') : [[...must, ...any].join('\n'), opt.length && `If you have them, please add:\n${opt.join('\n')}`].filter(Boolean).join('\n\n') || docs.map(d => `- ${d.doc_name}`).join('\n');
+  const [[l]] = await pool.query('SELECT expires_at FROM upload_links WHERE id = ?', [link.id]), forWhom = w.client_name ? ` with ${w.client_name}` : '';
+  const text = `Dear ${first},\n\n${kind === 'reminder' ? 'This is a reminder: we are still waiting for the documents below for your background verification' : kind === 'request' ? 'We need the documents below to go on with your background verification' : 'Please upload the documents below for your background verification'}${forWhom}.\n\n${list}${!ask && must.length + any.length ? '\n\n* We can’t go on without these.' : ''}${o.note ? `\n\n${o.note}` : ''}\n\nUpload them here:\n${link.url}\n\nYou can send everything together: several photos, one PDF or a ZIP file. You don’t have to name or separate the documents. The link works until ${when(l.expires_at)}, and you can come back to it to add more. Press Submit when you are done.\n\nRegards,\nVoltech HR Services, BGV team`;
+  const r = await sendWork(uid, { to: w.email, subject: `${kind === 'reminder' ? 'Reminder: documents' : kind === 'request' ? 'Missing documents' : 'Documents'} for your background verification${w.client_name ? ` (${w.client_name})` : ''}`, text, context: `upload-link:${w.cand_id}` });
+  if (kind !== 'reminder' && r.ok) await pool.query('UPDATE upload_links SET sent_to = ?, sent_at = UTC_TIMESTAMP(), reminded_at = NULL, remind_error = NULL, submitted_at = IF(? = \'request\', NULL, submitted_at) WHERE id = ?', [w.email, kind, link.id]);
   return r;
 }
 
 export async function remindCandidates() {
   await ensureUploadTables();
-  const [rows] = await pool.query(`SELECT w.*, w.assigned_to who FROM wf_candidates w WHERE w.stage = 'docs' AND w.on_hold = 0 AND w.remind = 1 AND w.docs_done_at IS NULL AND w.email IS NOT NULL`); let n = 0;
+  const [rows] = await pool.query(`SELECT w.*, w.assigned_to who FROM wf_candidates w WHERE w.on_hold = 0 AND w.remind = 1 AND w.email IS NOT NULL
+    AND ((w.stage = 'docs' AND w.docs_done_at IS NULL) OR (w.stage IN ('docs','collected','entry') AND EXISTS (SELECT 1 FROM wf_documents d WHERE d.cand_id = w.cand_id AND d.status = 'Requested')))`); let n = 0;
   for (const w of rows) {
     const [[l]] = await pool.query('SELECT * FROM upload_links WHERE cand_id = ? ORDER BY id DESC LIMIT 1', [w.cand_id]);
     if (!l || !l.sent_at || l.revoked_at || l.submitted_at || !l.url_enc) continue;
@@ -84,6 +91,6 @@ export async function findReplies() {
 
 export function startFollowUps(minutes = 5) {
   let busy = false;
-  const run = async () => { if (busy) return; busy = true; try { for (const f of [findReplies, followUpChecks, remindCandidates]) await f().catch(e => console.warn(`[follow-ups] ${f.name}:`, e.message)); } finally { busy = false; } };
+  const run = async () => { if (busy) return; busy = true; try { for (const f of [watchMails, findReplies, followUpChecks, remindCandidates]) await f().catch(e => console.warn(`[follow-ups] ${f.name}:`, e.message)); } finally { busy = false; } };
   setTimeout(run, 15000); setInterval(run, minutes * 60e3).unref();
 }

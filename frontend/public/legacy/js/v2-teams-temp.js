@@ -1,5 +1,5 @@
 /* ported from legacy-source by tools/port-legacy.mjs — edit the source, then re-run the port */
-/* Temporary team changes — Operations → Team Changes, and User Management → Users → Teams.
+/* Temporary team changes — User Management → Team Changes (the old address /team-changes opens it).
    Move a person to another team from a start date to an end date (both days included). Their own team is kept
    and comes back automatically after the end date. Kept on the person's Users record:
      tmpTeam   { team, from, to, home, on, by, at, note }   — one at a time
@@ -28,7 +28,7 @@ function ttApply(u, today = ttToday()) {
   if (!m.on && m.from && today >= m.from) { m.home = u.team || ''; u.team = m.team; m.on = true; return true; }
   return false;
 }
-const ttSweep = () => { let n = 0; USERS.forEach(u => { if (ttApply(u)) n++; }); if (n) { if (['team-changes', 'users'].includes(S.route)) rerender(); window.SQ_BRIDGE && SQ_BRIDGE.saveNow(); } return n; };
+const ttSweep = () => { let n = 0; USERS.forEach(u => { if (ttApply(u)) n++; }); if (n) { if (S.route === 'users') rerender(); window.SQ_BRIDGE && SQ_BRIDGE.saveNow(); } return n; };
 setTimeout(ttSweep, 3000); setInterval(ttSweep, 5 * 60e3);
 
 const ttAudit = (act, obj) => AUDIT.unshift({ t: new Date().toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }).replace(',', ''), user: ttMe(), role: 'Team Changes', act, obj, ip: '—' });
@@ -61,11 +61,9 @@ function ttSection(full = false) {
       ${hist.map(h => `<tr><td data-l="Person">${esc(h.name)}</td><td data-l="Temporary team">${esc(h.team)}</td><td data-l="Own team">${esc(h.home || '—')}</td><td data-l="Dates" class="small">${ttD(h.from)} – ${ttD(h.to)}</td><td data-l="Ended" class="small">${ttD(h.ended)} · ${esc(h.how || '')}</td></tr>`).join('')}</tbody></table></div></details>` : ''}</div>`;
 }
 
-/* Operations → Team Changes */
-NAV.find(g => g.g === 'Operations')?.items.push(['team-changes', 'Team Changes', 'shuffle', [...R_TL]]);
-TITLES['team-changes'] = ['Team Changes', 'Operations'];
-NAV_DESC['team-changes'] = 'Move a person to another team for set dates. Their own team comes back automatically.';
-VIEWS['team-changes'] = () => `${head('Team Changes', NAV_DESC['team-changes'], ttCan() ? btn('Temporary team change', { c: 'primary fx-cta', ic: 'shuffle', act: 'ttEdit' }) : '')}<div class="card"><div class="card-b">${ttSection(true)}</div></div>`;
+/* User Management → Team Changes: the section (v2-usermgmt.js puts the page together) */
+RT_ALIAS['team-changes'] = ['users', 'um', 'teams'];
+const ttPart = () => ({ add: ttCan() ? btn('Temporary team change', { c: 'primary fx-cta', ic: 'shuffle', act: 'ttEdit' }) : '', html: `<div class="card"><div class="card-b">${ttSection(true)}</div></div>` });
 
 /* new or edit */
 ACT.ttEdit = el => {

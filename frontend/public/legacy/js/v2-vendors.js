@@ -84,7 +84,7 @@ VIEWS.vendorwork = () => {
       { k: 'stShow', l: 'Status', r: a => tchip(a.stShow, a.stShow === 'Overdue' ? 'bad' : VA_TONE[a.status]) },
       { k: 'result', l: 'Result', r: a => a.result ? chip(a.result) : '<span class="faint small">—</span>' },
       { k: 'act', l: '', sort: false, r: a => btn('Open', { c: 'xs', act: 'vaOpen', data: `data-id="${a.id}"` }) },
-    ] }) : card('', empty('Nothing with vendors yet', 'Open a Verification team page, pick a candidate, tick the checks and choose “Assign to vendor”.', 'truck', btn('Address Team', { c: 'primary', act: 'go', data: 'data-r="vf-address"' })))}`;
+    ] }) : card('', empty('Nothing with vendors yet', 'Open a Verification team page, open a check and choose “Send to a vendor”.', 'truck', btn('Address Team', { c: 'primary', act: 'go', data: 'data-r="vf-address"' })))}`;
 };
 
 ACT.vaOpen = el => {
@@ -136,8 +136,10 @@ ACT.vaReportSave = async el => {
   closeAll(); toast('Report saved · review and accept it to update the check'); vaReopen(a);
 };
 ACT.vaAccept = el => { const a = vaFind(el.dataset.id), c = CANDS.find(x => x.id === a.cand), k = c && c.checks.find(x => x.id === a.checkId);
-  const go = () => {
+  const go = async () => {
+    const wf = await csVendorAccepted(a);          // a check of the workflow: the report counts as its confirmation, the executive closes it
     a.status = 'Accepted'; vaLog(a, 'Result accepted', a.result);
+    if (wf) { toast(`${esc(a.checkLabel)}: the vendor’s report is in. The executive records the result.`); vaReopen(a); return; }
     if (k) { k.status = a.result; k.pct = Math.min(k.pct, 100); k.vendorResult = { by: a.vendorName, ref: a.id, at: vaNow() }; delete k.va; }
     toast(`${esc(a.checkLabel)} for ${esc(a.candName)} is now “${esc(a.result)}”`); vaReopen(a);
   };

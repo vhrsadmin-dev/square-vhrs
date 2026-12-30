@@ -15,7 +15,6 @@
  */
 import { Router } from 'express';
 import { pool, tx } from './db.js';
-import { staffActive } from './collections.js';
 
 /* the screen layouts the app has. Not roles: a role points to one of them (rbac_roles.base). */
 export const PROFILES = [
@@ -28,6 +27,7 @@ const PROFILE_IDS = new Set(PROFILES.map(p => p[0]));
 export const ACTIONS = [
   ['workflow.mail', 'Send emails and candidates to the Team Lead', 'CRT: review client emails, enter candidates, share them with Data Entry.', 'Candidate workflow'],
   ['workflow.assign', 'Assign candidates to Data Entry', 'Team Lead: receive from CRT, assign and reassign, return to CRT, mark a document as not needed.', 'Candidate workflow'],
+  ['mails.oversee', 'Client email checkpoint', 'Operations Head, Admin: is alerted when a client email was not acted on, and sees the emails of every CRT mailbox that are open.', 'Candidate workflow'],
   ['workflow.collect', 'Collect documents and complete data entry', 'Data Entry: contact candidates, send upload links, collect documents, fill the details, submit the case.', 'Candidate workflow'],
   ['checks.assign', 'Assign checks to the verification team', 'Verification Team Lead: receive the checks of the team, assign them, handle insufficiencies and suggestions.', 'Verification'],
   ['workflow.verify', 'Verify checks', 'Verification team: contact employers and institutions, send verification emails, record the result.', 'Verification'],
@@ -70,20 +70,10 @@ const resolve = (user, label, own, roles) => {
 
 /* the page Team Candidates (id "wf-lead", kept from when it was the Team Lead Desk so saved permissions stay valid) */
 export const DESK = 'wf-lead';
-const teamKey = t => String(t || '').trim().replace(/\s+/g, ' ').toLowerCase();
-/** Team Candidates is for the whole team, not only its lead: people in the Data Entry team, people in the same team as a
-    Team Lead who assigns candidates, and anybody who has a candidate in Data Entry now. The team is the one the person is in today
-    (temporary team changes count). Removing the page from one person (their own access) still wins. */
-async function inDeskTeam(user, team, role, roles, conn) {
-  if (role.client || /^client/.test(user.role_id)) return false;
-  if (role.base === 'dataentry' || /\bdata\s*entry\b/.test(teamKey(team))) return true;
-  if (teamKey(team)) {
-    const leads = roles.filter(r => r.base === 'teamlead' && r.actions.includes('workflow.assign')).map(r => r.name);
-    const [L] = leads.length ? await conn.query('SELECT doc FROM staff WHERE deleted = 0 AND role IN (?)', [leads]) : [[]];
-    if (L.some(l => { const d = parse(l.doc) || {}; return teamKey(d.team) === teamKey(team) && staffActive(d.status); })) return true;
-  }
-  const [[w]] = await conn.query("SELECT EXISTS(SELECT 1 FROM wf_candidates WHERE stage IN ('docs','entry') AND assigned_to = ?) n", [user.id]);
-  return !!+w.n;
+/** the Team Lead's deputies: people who may allocate cases as well, so work goes on when the Team Lead is absent (Team Candidates → Settings → Deputy) */
+export async function deputies(conn = pool) {
+  const [[r]] = await conn.query("SELECT v FROM wf_settings WHERE k = 'deputy.de'").catch(e => { if (e.code === 'ER_NO_SUCH_TABLE') return [[]]; throw e; });
+  return String((r && r.v) || '').split(',').map(Number).filter(Boolean);
 }
 
 /** what this signed-in person may open and do */
@@ -93,9 +83,10 @@ export async function accessFor(user, conn = pool) {
   const roles = await allRoles(conn);
   const [[a]] = await conn.query('SELECT grants, denies FROM rbac_user_access WHERE user_id = ?', [user.id]);
   const { role, grants, denies, acts } = resolve(user, label, a, roles);
-  const desk = !denies.includes(DESK) && (role.pages.includes(DESK) || grants.includes(DESK) || await inDeskTeam(user, team, role, roles, conn));
+  const deputy = !role.client && acts.has('workflow.collect') && !acts.has('workflow.assign') && (await deputies(conn)).includes(user.id); if (deputy) acts.add('workflow.assign');
+  const desk = !denies.includes(DESK) && (role.pages.includes(DESK) || grants.includes(DESK) || deputy);
   return {
-    vteams: verifyTeams(team),                // verification teams (empty = all)
+    deputy, vteams: verifyTeams(team),                // verification teams (empty = all)
     desk,                                     // may open Team Candidates; assigning still needs workflow.assign
     roleId: role.id, roleName: role.name, base: role.base, pages: desk ? [...new Set([...role.pages, DESK])] : role.pages, grants, denies, actions: [...acts],
     tz: process.env.APP_TZ || 'Asia/Kolkata',
@@ -109,8 +100,8 @@ export async function staffAccess(conn = pool) {
   const roles = await allRoles(conn);
   const [users] = await conn.query("SELECT id, name, email, role_id, staff_id FROM app_users WHERE active = 1 AND role_id NOT IN ('clientadmin','clientuser') ORDER BY name");
   const [staff] = await conn.query('SELECT rec_key, doc FROM staff WHERE deleted = 0'), [own] = await conn.query('SELECT user_id, grants, denies FROM rbac_user_access');
-  const S = new Map(staff.map(s => [s.rec_key, parse(s.doc) || {}])), O = new Map(own.map(o => [o.user_id, o]));
-  return users.map(u => { const s = S.get(u.staff_id) || {}, r = resolve(u, s.role, O.get(u.id), roles); return { id: u.id, name: u.name, email: u.email, staffId: u.staff_id, team: s.team || '', role: r.role.name, away: /leave/i.test(s.status || ''), acts: r.acts }; });
+  const S = new Map(staff.map(s => [s.rec_key, parse(s.doc) || {}])), O = new Map(own.map(o => [o.user_id, o])), D = await deputies(conn);
+  return users.map(u => { const s = S.get(u.staff_id) || {}, r = resolve(u, s.role, O.get(u.id), roles), deputy = D.includes(u.id) && r.acts.has('workflow.collect') && !r.acts.has('workflow.assign'); if (deputy) r.acts.add('workflow.assign'); return { deputy, id: u.id, name: u.name, email: u.email, staffId: u.staff_id, team: s.team || '', role: r.role.name, away: /leave/i.test(s.status || ''), acts: r.acts }; });
 }
 
 export async function can(req, key) {

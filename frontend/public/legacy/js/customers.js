@@ -22,7 +22,7 @@ Object.assign(ICONS, {
 /* ---------- navigation: Master Setup → Client Master (menu entry: NAV in index.html) ---------- */
 TITLES.customer = ['Client details', 'User Management'];
 /* sub-pages are allowed for anyone who can open the Clients list (hooked into allowed() in index.html) */
-const cstRouteOk = r => r === 'customer' && navFor().some(g => g.items.some(i => i[0] === 'users'));
+const cstRouteOk = r => r === 'customer' && navFor().some(g => g.items.some(i => i[0] === 'users')) && (typeof umCan !== 'function' || umCan('clients'));   // not for people who only have Team Changes
 
 /* ---------- store ---------- */
 const CST_KEY = 'sq.customers.v1', CST_FILES = 'sq.customers.files.v1', CST_INLINE_MAX = 1.5 * 1048576;

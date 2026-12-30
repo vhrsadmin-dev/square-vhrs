@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { pool } from '../db.js';
 import { accessFor } from '../rbac.js';
 import { fileGuard, filesChanged } from '../workflow.js';
+import { UNSORTED, unpack, store } from '../docfiles.js';
 
 export const documentsRouter = Router();
 const MAX = 10 * 1024 * 1024;
@@ -33,6 +34,15 @@ const guard = async (req, cand) => fileGuard(String(cand), req.user, new Set((re
 documentsRouter.post('/documents', async (req, res) => {
   const { cand, check, name, type, data } = req.body || {};
   if (!cand || !check || !name || !data) return res.status(400).json({ error: 'Choose a file to upload.' });
+  /* everything of a case together: PDFs, photos or a ZIP, sorted afterwards */
+  if (check === UNSORTED) {
+    const no = await guard(req, cand); if (no) return res.status(403).json({ error: no });
+    try {
+      const { files, skipped } = unpack(name, Buffer.from(String(data).replace(/^data:[^,]*,/, ''), 'base64')), ids = await store(pool, String(cand).slice(0, 40), UNSORTED, files, req.user.id);
+      await filesChanged(String(cand).slice(0, 40), UNSORTED, req.user, 'Document uploaded', files.length > 1 ? `${files.length} files from ${String(name).slice(0, 120)}` : files[0].name);
+      return res.json({ files: ids.length, skipped });
+    } catch (e) { if (!e.status) throw e; return res.status(e.status).json({ error: e.message }); }
+  }
   if (!OK_TYPES.test(type || '')) return res.status(400).json({ error: 'Upload an image (JPG, PNG, WEBP, TIFF) or a PDF.' });
   if (/^CHK-/.test(check)) return res.status(400).json({ error: 'Add evidence on the check itself.' });
   if (/^(doc:|applicant$)/.test(check)) { const no = await guard(req, cand); if (no) return res.status(403).json({ error: no }); }

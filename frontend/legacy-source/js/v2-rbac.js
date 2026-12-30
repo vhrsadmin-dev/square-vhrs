@@ -18,6 +18,8 @@ const pageAllowed = i => {
   if (S.viewRole) return (S.viewRole.pages || []).includes(id);
   if (id === 'users' && A.actions.includes('roles.manage')) return true;     // the way back to Roles & Permissions is never closed
   if (A.denies.includes(id)) return false;
+  /* a verification team sees its own team's page only; the server limits the checks the same way */
+  if (/^vf-/.test(id) && !A.grants.includes(id) && (A.vteams || []).some(t => t !== '-') && !A.actions.includes('mails.oversee') && !A.actions.includes('roles.manage') && !A.vteams.includes(id.slice(3))) return false;
   return A.grants.includes(id) || A.pages.includes(id);
 };
 /* User Management also holds Team Changes: people who may only open that see the menu with just that section (v2-usermgmt.js) */

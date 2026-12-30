@@ -48,7 +48,7 @@ export async function dueDates(c, from, to) {
 export const loadTotal = l => Object.values(l || {}).reduce((t, n) => t + n, 0);
 /** automatic allocation: active people of the Data Entry team, not the Team Lead, not on leave, not a backup (those can be picked by hand) */
 export function autoPool(staff) {
-  const P = staff.filter(u => u.acts.has('workflow.collect') && !u.acts.has('workflow.assign') && !u.away && !/^back[\s-]?up/i.test(u.team));
+  const P = staff.filter(u => u.acts.has('workflow.collect') && (!u.acts.has('workflow.assign') || u.deputy) && !u.away && !/^back[\s-]?up/i.test(u.team));
   const own = P.filter(u => /\bdata\s*entry\b/i.test(u.team));
   return own.length ? own : P;
 }

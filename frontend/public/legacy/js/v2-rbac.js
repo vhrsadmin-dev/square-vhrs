@@ -7,13 +7,13 @@
 
 const RB = { data: null, err: '', busy: false, mx: { side: 'staff', only: null, q: '', diff: false, draft: new Map() } };
 const rbAccess = () => (window.SQ_BRIDGE && SQ_BRIDGE.access) || null;
-const RB_DEMO = { 'teams.temp': ['superadmin', 'manager', 'teamlead'], 'workflow.mail': ['superadmin', 'manager', 'crt'], 'workflow.assign': ['superadmin', 'manager', 'teamlead'], 'workflow.collect': ['superadmin', 'manager', 'teamlead', 'dataentry'], 'workflow.verify': ['superadmin', 'manager', 'executive'] };   // stand-alone HTML preview only (no server)
+const RB_DEMO = { 'teams.temp': ['superadmin', 'manager', 'teamlead'], 'workflow.mail': ['superadmin', 'manager', 'crt'], 'workflow.assign': ['superadmin', 'manager', 'teamlead'], 'workflow.collect': ['superadmin', 'manager', 'teamlead', 'dataentry'], 'workflow.verify': ['superadmin', 'manager', 'executive', 'teamlead'], 'checks.assign': ['superadmin', 'manager', 'teamlead'], 'qc.review': ['superadmin', 'manager', 'qc'], 'reports.deliver': ['superadmin', 'manager', 'crt'] };   // stand-alone HTML preview only (no server)
 /** may the signed-in person do this? */
 function rbacAct(key) { const A = rbAccess(); return A ? A.actions.includes(key) : (RB_DEMO[key] || ['superadmin', 'manager']).includes(S.role); }
 
 /* the menu and the pages: the role's pages (database), then the person's own changes.
    Someone who manages roles can preview another role ("View the app as …"): then that role's pages count. */
-pageCan = i => {
+const pageAllowed = i => {
   const id = i[0], A = rbAccess();
   if (!A) return !i[3] || i[3].includes(S.role);
   if (S.viewRole) return (S.viewRole.pages || []).includes(id);
@@ -21,6 +21,9 @@ pageCan = i => {
   if (A.denies.includes(id)) return false;
   return A.grants.includes(id) || A.pages.includes(id);
 };
+/* User Management also holds Team Changes: people who may only open that see the menu with just that section (v2-usermgmt.js) */
+const RB_TEAMCH = ['team-changes', 'Team Changes', 'shuffle', [...R_TL]];
+pageCan = i => pageAllowed(i) || (i[0] === 'users' && pageAllowed(RB_TEAMCH));
 
 /* ---------- the list of pages a role can be given ---------- */
 const rbIsClient = base => /^client/.test(base || '');

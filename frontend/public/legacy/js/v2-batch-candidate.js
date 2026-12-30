@@ -550,6 +550,7 @@ ACT.ncFromMail = el => {
 };
 
 /* ================================================================ 5 · Document Collection ================================================================ */
+if (!ICONS.link) ICONS.link = '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>';
 /* the documents a candidate needs: from their checks (Check Master → required documents), within the batch's checklist */
 const dcSlug = d => 'doc:' + String(d).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 55);
 function dcNeeds(c) {
@@ -557,8 +558,12 @@ function dcNeeds(c) {
   (c.checks || []).filter(k => !allow || !k.form || allow.has(k.form)).forEach(k => (typeof ncDocsOfCode === 'function' ? ncDocsOfCode(k.code) : []).forEach(d => { if (!map.has(d)) map.set(d, []); map.get(d).push(k.label); }));
   return [...map].map(([doc, checks]) => ({ doc, checks: [...new Set(checks)], key: dcSlug(doc) }));
 }
+const dcGot = (c, d) => ((c.docCol || {})[d.key] || {}).n > 0;
+/* one slot per document, filled when it is in. In a batch list `order` keeps the same document in the same place in every row */
+const dcSlots = (c, order) => { const N = dcNeeds(c), by = new Map(N.map(d => [d.key, d])), L = order || N.map(d => d.key), miss = N.filter(d => !dcGot(c, d)).map(d => d.doc);
+  return `<span class="dx-slots" role="img" aria-label="${esc(miss.length ? `Missing: ${miss.join(', ')}` : 'Every document is in')}">${L.map(k => { const d = by.get(k); return d ? `<i class="${dcGot(c, d) ? 'in' : ''}" title="${esc(d.doc)}: ${dcGot(c, d) ? 'collected' : 'pending'}"></i>` : '<i class="na" title="Not needed for this candidate"></i>'; }).join('')}</span>`; };
 const dcProgress = c => { const n = dcNeeds(c), col = c.docCol || {}; const got = n.filter(x => (col[x.key] || {}).n > 0).length; return { need: n.length, got, pct: n.length ? Math.round(got / n.length * 100) : 100 }; };
-const dcState = c => { const p = dcProgress(c); return !p.need ? ['No documents needed', ''] : p.got === p.need ? ['Complete', 'ok'] : p.got ? ['In progress', 'info'] : ['Not started', 'warn']; };
+const dcState = c => { const p = dcProgress(c); return !p.need ? ['No documents needed', ''] : p.got === p.need ? ['Complete', 'ok'] : p.got ? ['In progress', 'info'] : ['Not started', '']; };
 const dcBatches = client => BATCHES.filter(b => b.client === client && (b.cands || []).length && (baIsNew(b) ? baAllocated(b) && baMine(b) : baSeeAll()))
   .sort((a, b) => (baIsNew(b) - baIsNew(a)) || +new Date(b.createdAt || b.date) - +new Date(a.createdAt || a.date));
 
@@ -571,30 +576,40 @@ VIEWS.collection = () => {
   if (!withBatches.some(x => x.code === S.dcClient)) S.dcClient = (withBatches.find(x => x.code === S.cfClient) || withBatches[0]).code;
   const bs = dcBatches(S.dcClient); if (!bs.some(b => b.id === S.dcBatch)) S.dcBatch = bs[0].id;
   const b = BATCHES.find(x => x.id === S.dcBatch), cl = clientBy(b.client), keys = baIsNew(b) ? baChecksOf(b) : [...new Set(b.cands.flatMap(x => (x.checks || []).map(k => k.label)))];
-  const docs = new Map(); b.cands.forEach(x => dcNeeds(x).forEach(d => docs.set(d.doc, (docs.get(d.doc) || 0) + 1)));
-  const rows = b.cands.map(x => [x, dcProgress(x), dcState(x)]);
-  const done = rows.filter(r => r[2][1] === 'ok' || !r[1].need).length;
+  /* every document the batch needs, with who sent it: the same order in the summary and in each candidate's row of slots */
+  const docs = new Map(); b.cands.forEach(x => dcNeeds(x).forEach(d => { const t = docs.get(d.key) || { doc: d.doc, n: 0, got: 0 }; t.n++; if (dcGot(x, d)) t.got++; docs.set(d.key, t); }));
+  const order = [...docs.keys()], rows = b.cands.map((x, i) => [x, dcProgress(x), dcState(x), i + 1]);
+  const grp = r => (!r[1].need || r[1].got === r[1].need ? 'done' : r[1].got ? 'part' : 'none'), n = { all: rows.length, none: 0, part: 0, done: 0 }; rows.forEach(r => { n[grp(r)]++; });
+  const show = ['none', 'part', 'done'].includes(S.dcShow) ? S.dcShow : 'all', list = rows.filter(r => show === 'all' || grp(r) === show);
+  const got = [...docs.values()].reduce((t, d) => t + d.got, 0), all = [...docs.values()].reduce((t, d) => t + d.n, 0);
   AFTER.push(() => dcRefreshBatch(b));
   return `${intro}
-  <div class="card u-mb-gap"><div class="card-b"><div class="form-grid">
+  <div class="card dx-pick u-mb-gap">
    ${field('Customer', sel(withBatches.map(x => [x.code, x.name]), { v: S.dcClient, attr: 'data-change="dcClient" aria-label="Customer"' }))}
    ${field('Batch', sel(bs.map(x => [x.id, `${x.id} · ${fmtD(new Date(x.date))} · ${x.cands.length} candidates${x.assignedTo ? ` · ${x.assignedTo}` : ''}`]), { v: S.dcBatch, attr: 'data-change="dcBatch" aria-label="Batch"' }))}
   </div>
-  <div class="dc-cl u-mt-14px"><div><small>Check list · ${esc(cl.name)} · ${b.id}</small>${keys.length ? baCkGrid(keys.map(k => baIsNew(b) ? baCkName(k) : k)) : '<span class="faint small">No checks</span>'}</div>
-   <div><small>Documents needed in this batch</small><span>${[...docs].map(([d, n]) => `<span class="chip">${esc(d)} <b style="opacity:.7">×${n}</b></span>`).join(' ') || '<span class="faint small">None — these checks need no documents</span>'}</span></div></div>
-  </div></div>
-  <div class="card"><div class="card-h"><div><h3>Candidates in ${b.id}</h3><p>${done} of ${rows.length} with every document collected</p></div>
+  <section class="card dx-sum u-mb-gap" aria-label="Progress of ${b.id}">
+   <div class="dx-sum-l"><h3>${n.done === n.all ? 'Every candidate is complete' : `${n.done} of ${n.all} candidates complete`}</h3><p>${all ? `${got} of ${all} documents are in for ${esc(cl.name)}.` : 'The checks of this batch need no documents.'}</p>
+    <div class="dx-split" aria-hidden="true">${[['done', 'ok'], ['part', 'part'], ['none', 'none']].map(([k, c]) => n[k] ? `<i class="${c}" style="flex:${n[k]}"></i>` : '').join('')}</div>
+    <ul class="dx-key"><li class="ok"><b>${n.done}</b> complete</li><li class="part"><b>${n.part}</b> in progress</li><li class="none"><b>${n.none}</b> not started</li></ul></div>
+   <div class="dx-sum-r"><h4>Documents in this batch</h4>${docs.size ? `<ul class="dx-cov">${[...docs.values()].map(d => `<li class="${d.got === d.n ? 'ok' : ''}"><span title="${esc(d.doc)}">${esc(d.doc)}</span><i aria-hidden="true"><u style="width:${Math.round(d.got / d.n * 100)}%"></u></i><b>${d.got} of ${d.n}</b></li>`).join('')}</ul>` : '<p class="faint small">None needed.</p>'}</div>
+   <details class="dx-checks" ${S.dcCk ? 'open' : ''}><summary data-act="dcCk">${ic('list-checks', 'sm')}<span>Check list</span><b>${keys.length}</b>${ic('chevron-down', 'sm')}</summary>${keys.length ? baCkGrid(keys.map(k => baIsNew(b) ? baCkName(k) : k)) : '<p class="faint small">No checks</p>'}</details>
+  </section>
+  <div class="card dx-list"><div class="card-h"><div><h3>Candidates in ${b.id}</h3></div>
    <div class="row tight">${btn('Excel template', { c: 'sm ghost', ic: 'download', act: 'xiTemplate' })}${btn('Excel upload', { c: 'sm', ic: 'file-spreadsheet', act: 'xiPick', data: `data-batch="${b.id}"` })}</div></div>
-   <div class="tbl-wrap"><table class="t"><thead><tr><th style="width:48px">S.No</th><th>Candidate</th><th>Employee ID</th><th>PAN</th><th>Aadhaar</th><th class="num">Checks</th><th>Documents</th><th>Upload link</th><th>Status</th><th></th></tr></thead><tbody>
-   ${rows.map(([x, p, st], i) => `<tr class="ap-row" data-act="dcOpen" data-id="${x.id}" tabindex="0"><td class="faint small">${i + 1}</td>
-     <td><b>${esc(x.name)}</b><div class="faint small mono">${x.id}</div></td><td class="small mono">${esc(x.empCode || '—')}</td><td class="small mono">${esc(x.pan || '—')}</td><td class="small mono">${esc(x.aad && x.aad !== '—' ? x.aad : '—')}</td><td class="num small">${(x.checks || []).length}</td>
-     <td style="min-width:170px">${p.need ? `<div class="small"><b>${p.got}</b> of ${p.need} collected</div><div class="ap-bar"><i style="width:${p.pct}%"></i></div>` : '<span class="faint small">None needed</span>'}</td>
-     <td class="dc-lk" data-cand="${x.id}">${dcLinkChip(DCL.byCand[x.id])}</td>
-     <td>${tchip(st[0], st[1])}</td><td class="num">${btn('Collect', { c: 'sm', ic: 'upload', act: 'dcOpen', data: `data-id="${x.id}"` })}</td></tr>`).join('')}
-   </tbody></table></div></div>`;
+   <div class="dx-show" role="group" aria-label="Show candidates">${[['all', 'All'], ['none', 'Not started'], ['part', 'In progress'], ['done', 'Complete']].map(([k, l]) => `<button type="button" class="${show === k ? 'on' : ''}" aria-pressed="${show === k}" data-act="dcShow" data-v="${k}">${l}<em>${n[k]}</em></button>`).join('')}</div>
+   ${list.length ? `<div class="tbl-wrap"><table class="t stack-sm dx-t"><thead><tr><th style="width:48px">S.No</th><th>Candidate</th><th>Employee ID</th><th>PAN</th><th>Aadhaar</th><th class="num">Checks</th><th>Documents</th><th>Upload link</th><th>Status</th><th></th></tr></thead><tbody>
+   ${list.map(([x, p, st, no]) => `<tr class="ap-row" data-act="dcOpen" data-id="${x.id}" tabindex="0"><td class="faint small dx-no" data-l="">${no}</td>
+     <td data-l=""><div class="dx-who">${av(x.name, 'sm')}<div><b>${esc(x.name)}</b><small>${x.id}</small></div></div></td><td class="small nowrap" data-l="Employee ID">${esc(x.empCode || '—')}</td><td class="small" data-l="PAN">${esc(x.pan || '—')}</td><td class="small" data-l="Aadhaar">${esc(x.aad && x.aad !== '—' ? x.aad : '—')}</td><td class="num small" data-l="Checks">${(x.checks || []).length}</td>
+     <td data-l="Documents">${p.need ? `<div class="dx-doc">${dcSlots(x, order)}<small><b>${p.got}</b> of ${p.need}</small></div>` : '<span class="faint small">None needed</span>'}</td>
+     <td class="dc-lk" data-l="Upload link" data-cand="${x.id}">${dcLinkChip(DCL.byCand[x.id])}</td>
+     <td data-l="Status">${tchip(st[0], st[1])}</td><td class="num" data-l="">${grp([x, p]) === 'done' ? btn('View', { c: 'sm ghost', ic: 'eye', act: 'dcOpen', data: `data-id="${x.id}"` }) : btn('Collect', { c: 'sm', ic: 'upload', act: 'dcOpen', data: `data-id="${x.id}"` })}</td></tr>`).join('')}
+   </tbody></table></div>` : `<div class="card-b">${empty('No candidates here', { none: 'Every candidate has sent at least one document.', part: 'Nobody is partly done at the moment.', done: 'No candidate has every document in yet.' }[show], 'folder-kanban', btn('Show all candidates', { c: 'sm', act: 'dcShow', data: 'data-v="all"' }))}</div>`}</div>`;
 };
-ACT.dcClient = el => { S.dcClient = el.value; S.dcBatch = null; rerender(); };
-ACT.dcBatch = el => { S.dcBatch = el.value; rerender(); };
+ACT.dcShow = el => { S.dcShow = el.dataset.v; rerender(); };
+ACT.dcCk = () => { S.dcCk = !S.dcCk; };   // the browser opens the list; remembered for the next repaint
+ACT.dcClient = el => { S.dcClient = el.value; S.dcBatch = null; S.dcShow = 'all'; rerender(); };
+ACT.dcBatch = el => { S.dcBatch = el.value; S.dcShow = 'all'; rerender(); };
 ACT.dcOpen = (el, e) => {
   if (e && e.target.closest('button') && e.target.closest('button') !== el) return;
   const c = CANDS.find(x => x.id === el.dataset.id); if (!c) return;
@@ -609,22 +624,29 @@ function dcCandView(c) {
   const b = BATCHES.find(x => x.id === c.batchId), cl = clientBy(c.client) || { name: c.client }, need = dcNeeds(c), p = dcProgress(c);
   if (DC.cand !== c.id) { DC.cand = c.id; DC.files = null; }
   AFTER.push(() => dcLoad(c.id));
-  return `${baHead('Collect Documents', `${esc(c.name)} · ${c.id} · ${esc(cl.name)}${b ? ` · ${b.id}` : ''}`, `<button type="button" class="btn fx-ghostbtn" data-act="dcBack">${ic('arrow-left', 'sm')}Back to ${b ? b.id : 'batch'}</button>`)}
-  <div class="ap-sum u-mb-gap"><div><small>Documents</small><b>${p.got} of ${p.need}</b></div><div><small>Status</small><b>${tchip(...dcState(c))}</b></div><div><small>Data entry</small><b>${esc(c.de || '—')}</b></div>
-   <div class="ap-sum-w"><small>Checks · ${(c.checks || []).length}</small>${baCkGrid((c.checks || []).map(k => k.label))}</div></div>
-  <div class="card u-mb-gap" id="dcLinkCard">${dcLinkCard(c)}</div>
-  <div class="card"><div class="card-h"><div><h3>Required documents</h3><p>From the checks of ${esc(cl.name)}${b ? ` and ${b.id}` : ''}. PDF or image, up to 10 MB each. Files the candidate sends through the upload link appear here too.</p></div>${btn('Refresh', { c: 'sm ghost', ic: 'refresh-cw', act: 'dcReload', data: `data-id="${c.id}"` })}</div>
-  ${need.length ? `<div class="tbl-wrap"><table class="t dc-t"><thead><tr><th style="width:48px">S.No</th><th>Document</th><th>For</th><th>Files</th><th>Status</th><th></th></tr></thead><tbody id="dcBody">${dcRows(c)}</tbody></table></div>`
-    : `<div class="card-b">${empty('No documents needed', 'The checks of this candidate don’t need any documents.', 'circle-check')}</div>`}</div>`;
+  const mates = b ? b.cands : [], at = mates.findIndex(x => x.id === c.id), step = (x, l, i) => (x ? `<button type="button" class="btn fx-ghostbtn" data-act="dcOpen" data-id="${x.id}" title="${esc(x.name)}">${i < 0 ? ic('chevron-left', 'sm') : ''}${l}${i > 0 ? ic('chevron-right', 'sm') : ''}</button>` : '');
+  const left = p.need - p.got;
+  return `${baHead('Collect Documents', `${esc(c.name)} · ${c.id} · ${esc(cl.name)}${b ? ` · ${b.id}` : ''}`, `<button type="button" class="btn fx-ghostbtn" data-act="dcBack">${ic('arrow-left', 'sm')}Back to ${b ? b.id : 'batch'}</button>${at >= 0 ? step(mates[at - 1], 'Previous', -1) + step(mates[at + 1], 'Next', 1) : ''}`)}
+  <div class="dx-cols">
+  <div class="card dx-docs"><div class="card-h"><div><h3>Required documents</h3><p>PDF or image, up to 10 MB each. Upload, or drop files on a document. Files sent through the upload link appear here too.</p></div>${btn('Refresh', { c: 'sm ghost', ic: 'refresh-cw', act: 'dcReload', data: `data-id="${c.id}"` })}</div>
+  ${need.length ? `<div class="tbl-wrap"><table class="t stack-sm dx-dt"><thead><tr><th style="width:48px">S.No</th><th>Document</th><th>Files</th><th>Status</th><th></th></tr></thead><tbody id="dcBody">${dcRows(c)}</tbody></table></div>`
+    : `<div class="card-b">${empty('No documents needed', 'The checks of this candidate don’t need any documents.', 'circle-check')}</div>`}</div>
+  <aside class="dx-side">
+   <div class="card dx-prog"><div class="card-b"><div class="row between"><h3>${!p.need ? 'Nothing to collect' : left ? `${left} still to collect` : 'All documents are in'}</h3>${tchip(...dcState(c))}</div>
+    ${p.need ? `${dcSlots(c)}<p class="small faint">${p.got} of ${p.need} documents collected</p>` : ''}
+    <dl><dt>Data entry</dt><dd>${esc(c.de || '—')}</dd><dt>Mobile</dt><dd>${c.mobile ? esc(c.mobile) : '—'}</dd><dt>Email</dt><dd>${c.email ? esc(c.email) : '—'}</dd></dl></div></div>
+   <div class="card" id="dcLinkCard">${dcLinkCard(c)}</div>
+   <div class="card"><div class="card-h"><div><h3>Checks</h3><p>${(c.checks || []).length} for this candidate</p></div></div><div class="card-b dx-ck">${baCkGrid((c.checks || []).map(k => k.label))}</div></div>
+  </aside></div>`;
 }
 function dcRows(c) {
   const col = c.docCol || {}, files = DC.cand === c.id && DC.files;
   return dcNeeds(c).map((d, i) => {
     const mine = files ? files.filter(f => f.checkKey === d.key) : null, n = mine ? mine.length : (col[d.key] || {}).n || 0;
-    return `<tr><td class="faint small">${i + 1}</td><td><b>${esc(d.doc)}</b></td><td class="small">${d.checks.map(x => esc(x)).join(', ')}</td>
-     <td class="small">${mine === null ? (n ? `${n} file${n === 1 ? '' : 's'}` : '<span class="faint">Loading…</span>') : mine.length ? mine.map(f => `<span class="dc-f">${btn(esc(f.name), { c: 'xs ghost', ic: 'eye', act: 'deView', data: `data-id="${f.id}"` })}${f.byCandidate ? '<span class="chip info" title="Uploaded by the candidate through the upload link">Candidate</span>' : ''}<button class="btn xs ghost icon" data-act="dcDel" data-id="${f.id}" data-cand="${c.id}" data-doc="${esc(d.key)}" title="Remove" aria-label="Remove ${esc(f.name)}">${ic('trash-2', 'sm')}</button></span>`).join('') : '<span class="faint">No file yet</span>'}</td>
-     <td>${n ? tchip('Collected', 'ok') : tchip('Pending', 'warn')}</td>
-     <td class="num"><label class="btn sm" data-dcdrop="1">${ic('upload', 'sm')}Upload<input type="file" hidden multiple accept="image/*,application/pdf" data-change="dcPick" data-id="${c.id}" data-doc="${esc(d.key)}" aria-label="Upload ${esc(d.doc)}"></label></td></tr>`;
+    return `<tr data-dcdrop="1" class="${n ? 'in' : ''}"><td class="faint small dx-no" data-l="">${i + 1}</td><td data-l=""><div class="dx-name"><b>${esc(d.doc)}</b><small>For ${d.checks.map(x => esc(x)).join(', ')}</small></div></td>
+     <td class="small" data-l="Files">${mine === null ? (n ? `${n} file${n === 1 ? '' : 's'}` : '<span class="faint">Loading…</span>') : mine.length ? `<div class="dx-files">${mine.map(f => `<span class="dx-file"><button type="button" class="dx-open" data-act="deView" data-id="${f.id}" title="Open ${esc(f.name)}">${ic(/pdf/i.test(f.type || '') ? 'file-text' : 'eye', 'sm')}<span>${esc(f.name)}</span></button>${f.byCandidate ? '<span class="chip info nodot" title="Uploaded by the candidate through the upload link">Candidate</span>' : ''}<button type="button" class="dx-del" data-act="dcDel" data-id="${f.id}" data-cand="${c.id}" data-doc="${esc(d.key)}" title="Remove" aria-label="Remove ${esc(f.name)}">${ic('trash-2', 'sm')}</button></span>`).join('')}</div>` : '<span class="faint">No file yet</span>'}</td>
+     <td data-l="Status">${n ? tchip('Collected', 'ok') : tchip('Pending', 'warn')}</td>
+     <td class="num" data-l=""><label class="btn sm ${n ? 'ghost' : ''}">${ic(n ? 'plus' : 'upload', 'sm')}${n ? 'Add file' : 'Upload'}<input type="file" class="sr-only" multiple accept="image/*,application/pdf" data-change="dcPick" data-id="${c.id}" data-doc="${esc(d.key)}" aria-label="Upload ${esc(d.doc)}"></label></td></tr>`;
   }).join('');
 }
 const dcPaint = c => { const t = $('#dcBody'); if (t) t.innerHTML = dcRows(c); };
@@ -677,16 +699,15 @@ const dcWhen = d => d ? new Date(d).toLocaleString('en-IN', { day: '2-digit', mo
 function dcLinkCard(c) {
   const l = (DCL.list[c.id] || [])[0], url = DCL.urls[c.id], live = l && !['Expired', 'Revoked'].includes(l.status);
   if (DCL.list[c.id] === undefined) AFTER.push(() => dcLinkLoad(c.id));
-  const need = dcNeeds(c).length;
-  return `<div class="card-h"><div><h3>${ic('link', 'sm')} Candidate upload link</h3><p>Send ${esc(c.name.split(' ')[0])} a link to upload the ${need} required document${need === 1 ? '' : 's'} directly. No sign-in needed; files land in this list.</p></div>${l ? tchip(l.status, DCL_TONE[l.status] || '') : ''}</div>
-   <div class="card-b">
-    ${l ? `<div class="dc-lstat"><div><small>Uploaded</small><b>${l.done} of ${l.needed}</b></div><div><small>Created</small><b>${dcWhen(l.createdAt)}</b><span class="faint tiny">${esc(l.by || '')}</span></div><div><small>Emailed</small><b>${l.sentAt ? dcWhen(l.sentAt) : 'Not yet'}</b><span class="faint tiny">${esc(l.sentTo || '')}</span></div><div><small>Opened</small><b>${l.openedAt ? dcWhen(l.openedAt) : 'Not yet'}</b></div><div><small>Last upload</small><b>${l.lastUploadAt ? dcWhen(l.lastUploadAt) : '—'}</b></div><div><small>${l.status === 'Expired' ? 'Expired' : 'Valid until'}</small><b>${dcWhen(l.expiresAt)}</b></div></div>` : ''}
-    ${url && live ? `<div class="dc-url u-mt-3"><input class="input mono" id="dcUrl" value="${esc(url)}" readonly aria-label="Upload link">${btn('Copy', { c: 'sm', ic: 'copy', act: 'dcLinkCopy' })}${btn('Email to candidate', { c: 'sm primary', ic: 'send', act: 'dcLinkSend', data: `data-id="${c.id}"` })}</div><p class="faint tiny u-mt-2">For safety the link is shown only now. If you lose it, create a new link (the old one stops working).</p>`
-      : live ? `<p class="faint small u-mt-3">${ic('info', 'sm')} The link was created earlier and isn’t shown again. Create a new link to copy or email it — the current one then stops working.</p>` : ''}
-    <div class="row tight u-mt-3" style="flex-wrap:wrap;align-items:flex-end;gap:8px">
-     ${need ? `${field('Valid for', sel([['3', '3 days'], ['7', '7 days'], ['14', '14 days'], ['30', '30 days']], { id: 'dcDays', v: '7', c: 'sm' }))}${btn(l && live ? 'Create new link' : 'Create upload link', { c: l && live ? 'sm' : 'sm primary', ic: 'link', act: 'dcLinkNew', data: `data-id="${c.id}"` })}` : '<span class="faint small">This candidate’s checks need no documents.</span>'}
-     ${l && live ? btn('Cancel link', { c: 'sm ghost', ic: 'x', act: 'dcLinkRevoke', data: `data-id="${c.id}" data-link="${l.id}"` }) : ''}
-    </div></div>`;
+  const need = dcNeeds(c).length, top = `<div class="card-h"><div><h3>Upload link for the candidate</h3><p>${need ? `${esc(c.name.split(' ')[0])} uploads the ${need} document${need === 1 ? '' : 's'} without signing in.` : 'This candidate’s checks need no documents.'}</p></div>${l ? tchip(l.status, DCL_TONE[l.status] || '') : ''}</div>`;
+  if (DCL.list[c.id] === undefined) return `${top}<div class="card-b"><p class="faint small">Looking for a link…</p></div>`;
+  return `${top}<div class="card-b dx-link">
+    ${url && live ? `<div class="dx-url"><input class="input" id="dcUrl" value="${esc(url)}" readonly aria-label="Upload link"><div class="row tight">${btn('Copy link', { c: 'sm', ic: 'copy', act: 'dcLinkCopy' })}${btn('Email to candidate', { c: 'sm primary', ic: 'send', act: 'dcLinkSend', data: `data-id="${c.id}"` })}</div><p class="faint tiny">The link is shown only now. If you lose it, create a new one; the old one stops working.</p></div>`
+      : live ? '<p class="faint small">This link was created earlier and can’t be shown again. To copy or email it, create a new link; the current one then stops working.</p>' : ''}
+    ${l ? `<dl><dt>Uploaded</dt><dd>${l.done} of ${l.needed}</dd><dt>Created</dt><dd>${dcWhen(l.createdAt)}${l.by ? `<small>${esc(l.by)}</small>` : ''}</dd><dt>Emailed</dt><dd>${l.sentAt ? dcWhen(l.sentAt) : 'Not yet'}${l.sentTo ? `<small>${esc(l.sentTo)}</small>` : ''}</dd><dt>Opened</dt><dd>${l.openedAt ? dcWhen(l.openedAt) : 'Not yet'}</dd><dt>Last upload</dt><dd>${l.lastUploadAt ? dcWhen(l.lastUploadAt) : '—'}</dd><dt>${l.status === 'Expired' ? 'Expired' : 'Valid until'}</dt><dd>${dcWhen(l.expiresAt)}</dd></dl>` : ''}
+    ${need ? `<div class="dx-new">${field('Valid for', sel([['3', '3 days'], ['7', '7 days'], ['14', '14 days'], ['30', '30 days']], { id: 'dcDays', v: '7', c: 'sm' }))}${btn(l && live ? 'Create new link' : 'Create upload link', { c: l && live ? 'sm' : 'sm primary', ic: 'link', act: 'dcLinkNew', data: `data-id="${c.id}"` })}</div>` : ''}
+    ${l && live ? btn('Cancel link', { c: 'sm ghost', ic: 'x', act: 'dcLinkRevoke', data: `data-id="${c.id}" data-link="${l.id}"` }) : ''}
+   </div>`;
 }
 async function dcLinkLoad(id) {
   if (!window.SQ_BRIDGE || !SQ_BRIDGE.api) { DCL.list[id] = []; return; }

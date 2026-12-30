@@ -7,9 +7,10 @@
  * New tables are not joined to the older ones on text columns: an older install may have been created with another
  * collation (MySQL 8 default utf8mb4_0900_ai_ci), and MySQL refuses such joins ("Illegal mix of collations").
  */
-import { move } from './workflow.js';
+import { move, refreshDocs } from './workflow.js';
 import { routeChecks } from './casework.js';
 import { tracks, SLA_DEFAULT } from './allocation.js';
+import { stdRule, groupOf } from './docrules.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -266,6 +267,46 @@ export const MIGRATIONS = [
       ['backup-executive', 'Backup Executive', 'dataentry', 'Backup for Data Entry, Address, Education and Employment.', [...new Set([...de.pages, ...ex.pages])], [...new Set([...de.actions, ...ex.actions])], 65],
     ];
     for (const [id, name, base, desc, pages, actions, sort] of add) if (!names.has(name.toLowerCase())) await c.query('INSERT IGNORE INTO rbac_roles (id, name, base, description, pages, actions, sort) VALUES (?,?,?,?,?,?,?)', [id, name, base, desc, JSON.stringify(pages), JSON.stringify(actions), sort]);
+  }],
+
+  ['2026-12-30-01-mandatory-documents', async c => {
+    /* every document is mandatory, "any one of its kind" or optional (src/docrules.js). Cases that are running get the same rules */
+    const [have] = await c.query('SHOW COLUMNS FROM wf_documents'), names = new Set(have.map(r => r.Field));
+    for (const [n, d] of [['rule', "VARCHAR(5) NOT NULL DEFAULT 'opt' COMMENT 'must · any · opt'"], ['grp', "VARCHAR(20) NOT NULL DEFAULT 'other' COMMENT 'documents that replace each other when the rule is any'"], ['own', "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 = set for this case by hand'"]]) if (!names.has(n)) await c.query(`ALTER TABLE wf_documents ADD COLUMN \`${n}\` ${d}`);
+    await c.query(`CREATE TABLE IF NOT EXISTS wf_doc_rules (client_code VARCHAR(60) NOT NULL DEFAULT '' COMMENT 'empty = every client', doc_key VARCHAR(60) NOT NULL, rule VARCHAR(5) NOT NULL, updated_name VARCHAR(190) NULL, updated_at DATETIME NOT NULL, PRIMARY KEY (client_code, doc_key)) ${T}`);
+    const [keys] = await c.query('SELECT DISTINCT doc_key k FROM wf_documents');
+    for (const { k } of keys) await c.query('UPDATE wf_documents SET rule = ?, grp = ? WHERE doc_key = ?', [stdRule(k), groupOf(k), k]);
+    await c.query("UPDATE wf_documents SET doc_name = 'Relieving / experience letter' WHERE doc_key = 'doc:relieving-letter' AND doc_name = 'Relieving letter'");
+    /* cases that only waited for a document that is optional now can go on */
+    const [open] = await c.query("SELECT w.* FROM wf_candidates w WHERE w.stage IN ('docs', 'collected', 'entry')");
+    for (const w of open) { const [[r]] = await c.query('SELECT 1 x FROM candidates WHERE rec_key = ? AND deleted = 0', [w.cand_id]); if (r) await refreshDocs(c, w, { id: null, name: 'Update of 30 December' }); }
+  }],
+
+  ['2026-12-30-02-client-email-checkpoint', async c => {
+    /* every email of a client needs an action (src/mailwatch.js) */
+    await c.query(`CREATE TABLE IF NOT EXISTS wf_mail_watch (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT, message_hash CHAR(64) NOT NULL COMMENT 'one row per email, also when it is in several mailboxes', message_id VARCHAR(500) NULL, mail_pk INT UNSIGNED NOT NULL, user_id INT UNSIGNED NOT NULL COMMENT 'whose mailbox', user_name VARCHAR(190) NULL, thread_key VARCHAR(190) NULL,
+      client_code VARCHAR(60) NULL, client_name VARCHAR(255) NULL, from_addr VARCHAR(320) NULL, from_name VARCHAR(255) NULL, subject VARCHAR(1000) NULL, snippet VARCHAR(500) NULL, files INT NOT NULL DEFAULT 0, received_at DATETIME NOT NULL,
+      kind VARCHAR(20) NOT NULL COMMENT 'New case · Insufficiency reply · Reply · Other', status VARCHAR(8) NOT NULL DEFAULT 'open' COMMENT 'open · done · none', action VARCHAR(80) NULL, note VARCHAR(500) NULL, acted_by INT UNSIGNED NULL, acted_name VARCHAR(190) NULL, acted_at DATETIME NULL,
+      handover_id INT UNSIGNED NULL, cases_sent INT NULL COMMENT 'cases in the email', cases_held INT NOT NULL DEFAULT 0 COMMENT 'stopped by the client or not to be started', held_note VARCHAR(500) NULL, alerted_at DATETIME NULL, escalated_at DATETIME NULL,
+      PRIMARY KEY (id), UNIQUE KEY uq_mw_hash (message_hash), KEY ix_mw_status (status, received_at), KEY ix_mw_hand (handover_id), KEY ix_mw_client (client_code, received_at)) ${T}`);
+    const [[m]] = await c.query('SELECT COALESCE(MAX(id), 0) id FROM zoho_mail_messages');        // from now on: old emails would only raise false alarms
+    for (const [k, v] of [['mail.last', m.id], ['mail.alert', 30], ['mail.escalate', 120]]) await c.query('INSERT IGNORE INTO wf_settings (k, v, updated_at) VALUES (?,?,UTC_TIMESTAMP())', [k, String(v)]);
+  }],
+
+  ['2026-12-30-03-menus-by-job', async c => {
+    /* Only the Team Lead (and a deputy) allocates: Team Candidates leaves the menu of everybody else. Executives open their work from the dashboard and My Candidates.
+       Pages are only taken away here; an administrator can give them back in Roles & Permissions. */
+    const [rows] = await c.query('SELECT id, name, base, pages, actions FROM rbac_roles');
+    const KEEP = { dataentry: ['dashboard', 'inbox', 'wf-mine', 'checkforms'], 'de-lead': ['dashboard', 'inbox', 'wf-lead', 'wf-mine', 'wf-track', 'candidates', 'insufficiency', 'suggestion', 'team-changes', 'mis', 'checkforms'] };
+    for (const r of rows) {
+      let p = j(r.pages) || []; const a = j(r.actions) || [], n0 = JSON.stringify([p, a]);
+      if (KEEP[r.id]) p = p.filter(k => KEEP[r.id].includes(k)); if (!a.includes('workflow.assign')) p = p.filter(k => k !== 'wf-lead');
+      if (r.base === 'teamlead') { if (!a.includes('qc.review')) p = p.filter(k => !['qc-allocation', 'qc-verification'].includes(k)); if (!a.includes('qc.review') && !a.includes('reports.deliver')) p = p.filter(k => k !== 'reports'); }     // pages that only showed “not allowed”
+      if (['superadmin', 'manager'].includes(r.base) && !a.includes('mails.oversee')) a.push('mails.oversee');
+      if ((a.includes('workflow.mail') || a.includes('mails.oversee')) && !p.includes('mail-check')) p.push('mail-check');
+      if (JSON.stringify([p, a]) !== n0) await c.query('UPDATE rbac_roles SET pages = ?, actions = ? WHERE id = ?', [JSON.stringify(p), JSON.stringify(a), r.id]);
+    }
   }],
 ];
 
