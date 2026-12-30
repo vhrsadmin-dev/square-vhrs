@@ -83,6 +83,10 @@ function glWrap(root) {
 /* ================================================================ sample Excel files ================================================================
    sqSample(file, { sheet, cols: [[heading, width]], rows, help: [[column, what to enter]] }) downloads a real .xlsx: the headings, an example,
    every cell as text (Excel then keeps 0 at the start and long numbers) and a second sheet that explains the columns. */
+/* only an example row that nobody changed is left out: same name, email and mobile as in the sample. Any row with other details is a candidate */
+const SQ_EX = [['Kabil Raj', 'kabil.raj@example.com', '9876543210'], ['Anitha S', 'anitha.s@example.com', '9123456780']];
+const sqIsExample = (name, email, mobile) => SQ_EX.some(x => x[0].toLowerCase() === String(name).trim().toLowerCase() && x[1] === email && x[2] === mobile);
+const sqOnlyExamples = file => modal('This file has no candidates yet', `<p>${esc(file)} has only the headings or the two example rows of the sample (Kabil Raj, Anitha S). Type your candidates over them, save the file and upload it again.</p>`, { size: 'sm', foot: '<button class="btn primary" data-act="closeAll">Close</button>' });
 const sqSampleBtn = (act, c = 'sm') => btn('Download Sample Excel Template', { c, ic: 'download', act });
 function sqXlsx({ sheet, cols, rows, help }) {
   const x = v => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'), A = i => String.fromCharCode(65 + i), H = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n', NS = 'http://schemas.openxmlformats.org/', M = `${NS}spreadsheetml/2006/main`, R = `${NS}officeDocument/2006/relationships`;

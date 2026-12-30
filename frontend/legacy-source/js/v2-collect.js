@@ -101,7 +101,7 @@ const wcLists = R => { if (!R.length) return card('', empty('No collection lists
 
 /* ---------- new case list ---------- */
 let WCL = null;
-const WCL_H = { name: /^(candidate |employee |full )?name( of (the )?(candidate|employee))?$|^candidate$/, emp: /^(client )?(employee|emp)( ?(code|id|no|number))$/, email: /^(candidate )?(e ?mail|mail)( ?(id|address))?$/, contact: /^(candidate )?(contact|mobile|phone|cell)( ?(number|no|num))?$/ };
+const WCL_H = { name: /^(candidate |employee |full |first )?name( of (the )?(candidate|employee))?$|^candidate$/, last: /^(last|sur) ?name$/, emp: /^(client )?(employee|emp)( ?(code|id|no|number))$/, email: /^(candidate )?(e ?mail|mail)( ?(id|address))?$/, contact: /^(candidate )?(contact|mobile|phone|cell)( ?(number|no|num))?$/ };
 const wclHead = v => xiStr(v).toLowerCase().replace(/[^a-z]+/g, ' ').trim();
 const wclTel = v => { const d = xiStr(v).replace(/\.0$/, '').replace(/\D/g, ''); return d.length > 10 ? d.replace(/^(0?91|0)(?=\d{10}$)/, '') : d; };
 const wclNew = () => ({ client: '', via: 'Email', name: '', note: '', file: '', rows: [], err: '', server: {}, warns: {} });
@@ -130,7 +130,7 @@ ACT.wclVia = el => { WCL.via = el.value; };
 ACT.wclClient = el => { WCL.client = el.value; WCL.server = {}; WCL.warns = {}; rerender(); };
 ACT.wclAdd = () => { WCL.rows.push({ name: '', emp: '', email: '', contact: '' }); rerender(); const L = $$('.wcl-t [data-wcl="name"]'); if (L.length) L[L.length - 1].focus(); };
 ACT.wclDel = el => { WCL.rows.splice(+el.dataset.i, 1); WCL.server = {}; WCL.warns = {}; rerender(); };
-ACT.wclTemplate = () => sqSample('Sample - document collection list', { sheet: 'Candidates', cols: [['Name', 28], ['Employee Code', 18], ['Email ID', 32], ['Contact Number', 18]], rows: [['Kabil Raj', 'EMP1001', 'kabil.raj@example.com', '9876543210'], ['Anitha S', '', 'anitha.s@example.com', '9123456780']], help: [['Name', 'Full name of the candidate. Mandatory.'], ['Employee Code', 'The client’s code. Can be empty.'], ['Email ID', 'The upload link goes to this address. Mandatory.'], ['Contact Number', '10-digit mobile number. Mandatory.'], ['Before uploading', 'One row per candidate, up to 300. Rows with an @example.com address are examples and are ignored.']] });
+ACT.wclTemplate = () => sqSample('Sample - document collection list', { sheet: 'Candidates', cols: [['Name', 28], ['Employee Code', 18], ['Email ID', 32], ['Contact Number', 18]], rows: [['Kabil Raj', 'EMP1001', 'kabil.raj@example.com', '9876543210'], ['Anitha S', '', 'anitha.s@example.com', '9123456780']], help: [['Name', 'Full name of the candidate. Mandatory.'], ['Employee Code', 'The client’s code. Can be empty.'], ['Email ID', 'The upload link goes to this address. Mandatory.'], ['Contact Number', '10-digit mobile number. Mandatory.'], ['Before uploading', 'One row per candidate, up to 300. Type over the example rows. Example rows that you leave unchanged are ignored.']] });
 ACT.wclFile = async el => { const f = el.files && el.files[0]; el.value = ''; if (f) await wclRead(f); };
 document.addEventListener('dragover', e => { const d = e.target.closest && e.target.closest('#wclDrop'); if (d) { e.preventDefault(); d.classList.add('over'); } });
 document.addEventListener('dragleave', e => { const d = e.target.closest && e.target.closest('#wclDrop'); if (d) d.classList.remove('over'); });
@@ -145,8 +145,8 @@ async function wclRead(file) {
   const at = grid.slice(0, 15).findIndex(r => { const h = r.map(wclHead); return h.some(x => WCL_H.name.test(x)) && (h.some(x => WCL_H.email.test(x)) || h.some(x => WCL_H.contact.test(x))); });
   if (at < 0) { modal('The columns were not found', `<p>The list needs a heading row with <b>Name</b>, <b>Email ID</b> and <b>Contact number</b>. <b>Employee code</b> is optional. Rename the headings in ${esc(file.name)}, or copy the rows into the template.</p>`, { size: 'sm', foot: `${sqSampleBtn('wclTemplate', '')}<button class="btn primary" data-act="closeAll">Close</button>` }); return; }
   const H = grid[at].map(wclHead), col = Object.fromEntries(Object.entries(WCL_H).map(([k, re]) => [k, H.findIndex(h => re.test(h))])), get = (r, k) => (col[k] < 0 ? '' : xiStr(r[col[k]]));
-  const rows = grid.slice(at + 1).map(r => ({ name: get(r, 'name').replace(/\s+/g, ' '), emp: get(r, 'emp').replace(/\.0$/, ''), email: get(r, 'email').toLowerCase(), contact: wclTel(col.contact < 0 ? '' : r[col.contact]) })).filter(r => (r.name || r.email || r.contact) && !/@example\.com$/.test(r.email));
-  if (!rows.length) { toast('The file has headings but no candidates', 'warn'); return; } if (rows.length > 300) { toast(`The file has ${rows.length} candidates. Upload at most 300 at a time.`, 'warn'); return; }
+  const rows = grid.slice(at + 1).map(r => ({ name: `${get(r, 'name')} ${get(r, 'last')}`.replace(/\s+/g, ' ').trim(), emp: get(r, 'emp').replace(/\.0$/, ''), email: get(r, 'email').toLowerCase(), contact: wclTel(col.contact < 0 ? '' : r[col.contact]) })).filter(r => (r.name || r.email || r.contact) && !sqIsExample(r.name, r.email, r.contact));
+  if (!rows.length) { sqOnlyExamples(file.name); return; } if (rows.length > 300) { toast(`The file has ${rows.length} candidates. Upload at most 300 at a time.`, 'warn'); return; }
   Object.assign(WCL, { rows, file: file.name, server: {}, warns: {}, err: '' }); if (!WCL.name) WCL.name = file.name.replace(/\.\w+$/, '').replace(/[_-]+/g, ' ').trim().slice(0, 160); rerender();
 }
 ACT.wclSend = async el => {

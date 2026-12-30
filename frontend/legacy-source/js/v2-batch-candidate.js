@@ -831,7 +831,7 @@ async function xiRead(file, batchId) {
       { size: 'sm', foot: `${sqSampleBtn('xiTemplate', 'ghost')}<button class="btn primary" data-act="closeAll">OK</button>` });
     return;
   }
-  const at = k => heads.indexOf(k), data = grid.slice(1).filter(r => !(xiStr(r[at('EMPLOYEE ID')]) === XI_SAMPLE[0] && xiStr(r[at('PAN')]) === XI_SAMPLE[3]));      // the example of the sample file
+  const at = k => heads.indexOf(k), data = grid.slice(1).filter(r => !(XI_COLS.every((c, i) => xiStr(r[at(c)]) === XI_SAMPLE[i])));      // the example of the sample file
   if (!data.length) { toast('The file has the headings but no rows', 'warn'); return; }
   if (data.length > 2000) { toast('Up to 2,000 rows in one file', 'warn'); return; }
   S.xi = { file: file.name, batch: b.id, rows: xiValidate(b, data.map((r, i) => ({ line: i + 2, emp: xiStr(r[at('EMPLOYEE ID')]), name: xiStr(r[at('NAME OF EMPLOYEE')]), state: xiStr(r[at('STATE')]), pan: xiStr(r[at('PAN')]).toUpperCase().replace(/\s/g, ''), aad: xiStr(r[at('AADHAR')]).replace(/[\s-]/g, ''), mob: xiStr(r[at('MOBILE')]).replace(/[\s-]/g, '').replace(/^(\+91|91(?=\d{10}$)|0(?=\d{10}$))/, '') }))) };
