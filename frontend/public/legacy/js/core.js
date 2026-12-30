@@ -724,6 +724,8 @@ const navKey = (r = S.route) => {
 };
 /* the menu entry of the open page (none for detail pages such as a case file) */
 const navItem = () => { const id = NAV_PARENT[S.route] ? S.route : navKey(); return (isClient() ? CNAV : [...NAV, ...NAV_MORE, ...CNAV]).flatMap(g => g.items).find(i => i[0] === id) || null; };
+/* the “New” button: only what this person may create */
+const quickItems = () => [...(pageCan(['batches', '', '', ['superadmin', 'manager', 'teamlead', 'crt', 'dataentry']]) ? [{ l: 'Create batch', ic: 'layers', act: 'createBatch' }] : []), ...(typeof rbacAct !== 'function' || rbacAct('clients.manage') ? [{ l: 'New client', ic: 'building-2', act: 'newClient' }] : [])];
 const isClient = () => S.role === 'clientadmin' || S.role === 'clientuser';
 /* may the person open this menu page? v2-rbac.js replaces it with roles + per-user permissions */
 let pageCan = i => !i[3] || i[3].includes(S.role);
@@ -753,7 +755,7 @@ function shell() {
       ${backBtn()}
       <div class="crumbs" id="crumbs"></div>
       <button class="gsearch" data-act="cmdk" aria-label="Search">${ic('search', 'sm')}<span>Search… type /c for candidates</span><kbd>/</kbd></button>
-      ${isClient() ? '' : `<button class="btn primary sm desk-only" data-act="quickAdd">${ic('plus', 'sm')}New</button>`}
+      ${isClient() || !quickItems().length ? '' : `<button class="btn primary sm desk-only" data-act="quickAdd">${ic('plus', 'sm')}New</button>`}
       <span class="top-sep desk-only"></span>
       <button class="ibtn" data-act="modeToggle" title="Light / dark" aria-label="Toggle light or dark mode">${ic(resolvedMode() === 'light' ? 'moon' : 'sun')}</button>
       <button class="ibtn" data-act="notifs" title="Notifications" aria-label="Notifications">${ic('bell')}${ntBell()}</button>
@@ -1252,7 +1254,7 @@ const ACT = {
   userMenu: el => menu(el, [{ h: ROLES.find(r => r.id === S.role).person }, { l: 'My profile & MFA', ic: 'user', act: 'profile' }, { l: 'Display settings', ic: 'palette', act: 'theme' }, { l: 'Keyboard shortcuts', ic: 'circle-help', act: 'shortcuts' }, ...(moreFor().length ? [{ l: 'More pages', ic: 'layout-grid', act: 'morePages' }] : []), '-', { l: 'Change password', ic: 'key-round', act: 'sqChangePw' }, '-', { l: 'Sign out', ic: 'log-out', act: 'sqSignOut', danger: true }]),
   profile: () => modal('My profile', `<div class="row u-mb-4">${av(ROLES.find(r => r.id === S.role).person, 'lg')}<div><h3>${ROLES.find(r => r.id === S.role).person}</h3><p class="muted">${ROLES.find(r => r.id === S.role).name}</p></div></div><div class="form-grid">${field('Email', inp({ v: 'user@voltechhr.in' }))}${field('Mobile', inp({ v: '+91 98400 00000' }))}${field('Language', sel(['English', 'தமிழ் (Tamil)', 'हिन्दी (Hindi)']))}${field('Notification digest', sel(['Real-time', 'Hourly', 'Daily 9:00']))}</div><hr class="divider">${sw('Two-factor authentication (TOTP)', true)}<p class="hint faint tiny u-mt-6px">Accounts are disabled after 45 days of inactivity or HR exit.</p>`, { ok: 'Save profile', onOk: () => toast('Profile saved') }),
   shortcuts: () => modal('Keyboard shortcuts', `<div class="kv">${[['Ctrl / ⌘ + K', 'Command palette & global search'], ['G then D', 'Go to Dashboard'], ['G then C', 'Go to Candidates'], ['G then Q', 'Go to QC Review'], ['N', 'New candidate'], ['T', 'Display settings'], ['Esc', 'Close dialog / drawer']].map(([k, v]) => `<dt><kbd>${k}</kbd></dt><dd>${v}</dd>`).join('')}</div>`, { foot: `<button class="btn primary" data-act="closeAll">Got it</button>`, size: 'sm' }),
-  quickAdd: el => menu(el, [{ l: 'Create batch', ic: 'layers', act: 'createBatch' }, { l: 'New client', ic: 'building-2', act: 'newClient' }]),
+  quickAdd: el => menu(el, quickItems()),
   modalOk: () => { const sc = $('.modal') || $('.drawer'); if (!validate(sc)) { toast('Please complete the required fields', 'warn'); return; } const f = OK_FN; closeAll(); f && f(); },
   tab: el => { const g = el.closest('[data-tabs]').dataset.tabs; S.tab[g] = el.dataset.tab; if (TAB_HANDLERS[g]) TAB_HANDLERS[g](el.dataset.tab); else rerender(); },
   seg: el => { const w = el.closest('[data-seg]'); $$('button', w).forEach(b => b.classList.toggle('on', b === el)); S.tab['seg-' + w.dataset.seg] = el.dataset.v; if (SEG_HANDLERS[w.dataset.seg]) SEG_HANDLERS[w.dataset.seg](el.dataset.v); },
@@ -3719,7 +3721,7 @@ const PKG_BVS = { EMP: 'employment', EDU10: 'education', EDU12: 'education', EDU
 const CLIENT_EXTRA = { ZTX: ['uan', 'exit_enquiry'], MRB: ['sbi_employment', 'sbi_residence', 'sbi_telephonic', '26as'], KVL: ['family', 'gbs_residence', 'gbs_neighbourhood'], ORH: ['medical_license'], CFT: ['gst', 'directorship', '26as'], BPB: ['office', 'antecedent'], NGR: ['family'] };
 const CLIENT_CHECKS = {};
 /* Data Entry shows the checks of the candidate's CLIENT, as set up in User Management → Client Master → Assigned checks */
-const cfKeys = c => { if (!c) return []; const all = CLIENT_CHECKS[c.client] || []; return c.deChecks && c.deChecks.length ? all.filter(k => c.deChecks.includes(k)) : all; };
+const cfKeys = c => { if (!c) return []; const all = CLIENT_CHECKS[c.client] || []; return c.deChecks && c.deChecks.length ? [...all.filter(k => c.deChecks.includes(k)), ...(c.addOn || []).filter(k => c.deChecks.includes(k) && !all.includes(k))] : all; };
 CLIENTS.forEach(cl => {
   const s = new Set();
   (cl.pkg.length ? cl.pkg : []).forEach(p => (PACKAGES[p] || []).forEach(code => PKG_BVS[code] && s.add(PKG_BVS[code])));

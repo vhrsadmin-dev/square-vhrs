@@ -535,10 +535,11 @@ function ftLibraryDlg() {
 ACT.ftUseLib = el => { const L = FT_LIB[+el.dataset.i]; closeAll(true); setTimeout(() => { ftCreateDetails({ fmt: L.fmt, vt: L.vt }); const s = $('#cStart'); if (s) s.value = el.dataset.i; const n = $('#cName'); if (n && !n.value) n.value = L.name; }, 30); };
 
 /* ---------- import: JSON (exported), CSV, XLSX ---------- */
+ACT.ftSample = () => sqSample('Sample - form template', { sheet: 'Employment form', cols: [['Company name', 24], ['Employee code', 18], ['Designation', 22], ['Date of joining', 18], ['Date of leaving', 18], ['HR email', 28], ['HR phone', 18]], rows: [['Example Ltd', 'EMP1001', 'Executive', '2022-04-01', '2025-03-31', 'hr@example.com', '9876543210']], help: [['First row', 'The name of each field of the form, one per column.'], ['Second row', 'An example, so that Square recognises dates, numbers, emails and phone numbers. It is not kept in a standard form.'], ['Real data', 'Do not put real candidate data into the file.']] });
 function ftImportDlg() {
   modal('Import template', `<label class="ft-drop" for="ftFile" id="ftDrop">${ic('upload', 'lg')}<b>Choose a file or drop it here</b><span class="small faint">.xlsx · .csv · .json (exported from Square) · up to 5 MB</span><input type="file" id="ftFile" accept=".xlsx,.csv,.json,application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden></label>
   <div class="field u-mt-3"><label>Import spreadsheets as</label><div class="seg" data-seg="ftImpAs"><button class="on" data-act="seg" data-v="sheet">Spreadsheet form</button><button data-act="seg" data-v="standard">Standard form (one field per column)</button></div></div>
-  <p class="tiny faint u-mt-3">Files are read in this browser and checked before anything is created. Only structure is imported — remove real candidate data from files before importing.</p><div id="ftImpMsg" role="status"></div>`, { size: 'lg', foot: `<button class="btn" data-act="closeAll">Cancel</button>` });
+  <p class="tiny faint u-mt-3">Files are read in this browser and checked before anything is created. Only structure is imported — remove real candidate data from files before importing.</p><div id="ftImpMsg" role="status"></div>`, { size: 'lg', foot: `${sqSampleBtn('ftSample', '')}<span style="flex:1"></span><button class="btn" data-act="closeAll">Cancel</button>` });
   S.tab['seg-ftImpAs'] = 'sheet';
   const f = $('#ftFile'), drop = $('#ftDrop');
   f.addEventListener('change', () => f.files[0] && ftReadImport(f.files[0]));

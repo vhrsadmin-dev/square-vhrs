@@ -596,7 +596,7 @@ VIEWS.collection = () => {
    <details class="dx-checks" ${S.dcCk ? 'open' : ''}><summary data-act="dcCk">${ic('list-checks', 'sm')}<span>Check list</span><b>${keys.length}</b>${ic('chevron-down', 'sm')}</summary>${keys.length ? baCkGrid(keys.map(k => baIsNew(b) ? baCkName(k) : k)) : '<p class="faint small">No checks</p>'}</details>
   </section>
   <div class="card dx-list"><div class="card-h"><div><h3>Candidates in ${b.id}</h3></div>
-   <div class="row tight">${btn('Excel template', { c: 'sm ghost', ic: 'download', act: 'xiTemplate' })}${btn('Excel upload', { c: 'sm', ic: 'file-spreadsheet', act: 'xiPick', data: `data-batch="${b.id}"` })}</div></div>
+   <div class="row tight">${sqSampleBtn('xiTemplate')}${btn('Excel upload', { c: 'sm', ic: 'file-spreadsheet', act: 'xiPick', data: `data-batch="${b.id}"` })}</div></div>
    <div class="dx-show" role="group" aria-label="Show candidates">${[['all', 'All'], ['none', 'Not started'], ['part', 'In progress'], ['done', 'Complete']].map(([k, l]) => `<button type="button" class="${show === k ? 'on' : ''}" aria-pressed="${show === k}" data-act="dcShow" data-v="${k}">${l}<em>${n[k]}</em></button>`).join('')}</div>
    ${list.length ? `<div class="tbl-wrap"><table class="t stack-sm dx-t"><thead><tr><th style="width:48px">S.No</th><th>Candidate</th><th>Employee ID</th><th>PAN</th><th>Aadhaar</th><th class="num">Checks</th><th>Documents</th><th>Upload link</th><th>Status</th><th></th></tr></thead><tbody>
    ${list.map(([x, p, st, no]) => `<tr class="ap-row" data-act="dcOpen" data-id="${x.id}" tabindex="0"><td class="faint small dx-no" data-l="">${no}</td>
@@ -797,11 +797,8 @@ const xiMaskA = a => `XXXX XXXX ${String(a).slice(-4)}`;
 const xiStr = v => (v == null ? '' : v instanceof Date ? baIso(v) : String(v)).trim();
 const xiHead = v => xiStr(v).toUpperCase().replace(/[\s_.]+/g, ' ').replace('AADHAAR', 'AADHAR').trim();
 
-ACT.xiTemplate = () => {
-  const csv = `${XI_COLS.join(',')}\r\nEMP1001,Kabil Raj,Tamil Nadu,ABCPR1234K,2345 6789 0124,9876543210\r\n`;
-  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv' })); a.download = 'Document Collection - Excel template.csv'; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
-  toast('Template downloaded — open it in Excel, fill it in and save as .xlsx or .csv');
-};
+const XI_SAMPLE = ['EMP1001', 'Kabil Raj', 'Tamil Nadu', 'ABCPR1234K', '2345 6789 0124', '9876543210'];
+ACT.xiTemplate = () => sqSample('Sample - document collection details', { sheet: 'Candidates', cols: XI_COLS.map((c, i) => [c, [16, 28, 20, 16, 20, 16][i]]), rows: [XI_SAMPLE], help: [['EMPLOYEE ID', 'Must be the employee ID of a candidate in this batch. Mandatory.'], ['NAME OF EMPLOYEE', 'The same name as in the batch. Mandatory.'], ['STATE', 'An Indian state or union territory, for example Tamil Nadu. Mandatory.'], ['PAN', '10 characters, for example ABCPR1234K. Mandatory.'], ['AADHAR', '12 digits. Square keeps only the last 4. Mandatory.'], ['MOBILE', '10-digit mobile number. Mandatory.'], ['Before uploading', 'Do not change the headings. The example row is ignored.']] });
 ACT.xiPick = el => {
   const i = document.createElement('input'); i.type = 'file'; i.accept = '.xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv';
   i.onchange = () => { const f = i.files && i.files[0]; if (f) xiRead(f, el.dataset.batch); }; i.click();
@@ -832,10 +829,10 @@ async function xiRead(file, batchId) {
   if (missing.length || extra.length || dupH.length) {
     modal('This file can’t be imported', `<div class="callout bad u-mb-3">${ic('circle-x')}<div>The first row must have exactly these columns: <b>${XI_COLS.join(', ')}</b>.</div></div>
       ${missing.length ? `<p class="small"><b>Missing:</b> ${missing.map(esc).join(', ')}</p>` : ''}${extra.length ? `<p class="small"><b>Not allowed:</b> ${extra.map(esc).join(', ')}</p>` : ''}${dupH.length ? `<p class="small"><b>Repeated:</b> ${[...new Set(dupH)].map(esc).join(', ')}</p>` : ''}`,
-      { size: 'sm', foot: `${btn('Download template', { c: 'ghost', ic: 'download', act: 'xiTemplate' })}<button class="btn primary" data-act="closeAll">OK</button>` });
+      { size: 'sm', foot: `${sqSampleBtn('xiTemplate', 'ghost')}<button class="btn primary" data-act="closeAll">OK</button>` });
     return;
   }
-  const at = k => heads.indexOf(k), data = grid.slice(1);
+  const at = k => heads.indexOf(k), data = grid.slice(1).filter(r => !(xiStr(r[at('EMPLOYEE ID')]) === XI_SAMPLE[0] && xiStr(r[at('PAN')]) === XI_SAMPLE[3]));      // the example of the sample file
   if (!data.length) { toast('The file has the headings but no rows', 'warn'); return; }
   if (data.length > 2000) { toast('Up to 2,000 rows in one file', 'warn'); return; }
   S.xi = { file: file.name, batch: b.id, rows: xiValidate(b, data.map((r, i) => ({ line: i + 2, emp: xiStr(r[at('EMPLOYEE ID')]), name: xiStr(r[at('NAME OF EMPLOYEE')]), state: xiStr(r[at('STATE')]), pan: xiStr(r[at('PAN')]).toUpperCase().replace(/\s/g, ''), aad: xiStr(r[at('AADHAR')]).replace(/[\s-]/g, ''), mob: xiStr(r[at('MOBILE')]).replace(/[\s-]/g, '').replace(/^(\+91|91(?=\d{10}$)|0(?=\d{10}$))/, '') }))) };

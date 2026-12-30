@@ -1,5 +1,5 @@
 {
-  "version": "my8wt451",
+  "version": "my9xzuxp",
   "files": [
     "core.js",
     "forms-sheet.js",
@@ -29,6 +29,7 @@
     "v2-workflow.js",
     "v2-collect.js",
     "v2-cases.js",
+    "v2-desk.js",
     "v2-portal.js",
     "v2-tables.js",
     "zz-bridge.js"

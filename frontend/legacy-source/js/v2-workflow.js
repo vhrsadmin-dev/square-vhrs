@@ -122,7 +122,7 @@ document.addEventListener('click', e => { const a = e.target.closest && e.target
 VIEWS['wf-crt'] = wfView(() => {
   const L = wfList('crt'), M = wfList('mails'); if (!L.rows || !M.rows || L.err || M.err) return `${wfHead('CRT Intake')}${wfWait(L.err ? L : M)}`;
   const mine = L.rows.filter(r => r.stage === 'crt'), back = M.rows.filter(h => h.status === 'Returned');
-  const [t, bar] = wfTabs('wfcrt', [['todo', 'To complete', mine.length || null], ['mails', 'Emails sent', M.rows.length || null], ['zips', 'ZIP files', WF.sum.zips || null], ['all', 'All candidates', L.rows.length || null]]);
+  const [t, bar] = wfTabs('wfcrt', [['todo', 'To complete', mine.length || null], ['mails', 'Emails sent', M.rows.length || null], ['zips', 'ZIP files', (WF.sum || {}).zips || null], ['all', 'All candidates', L.rows.length || null]]);
   if (t === 'zips' && S.czOpen) return czPage(S.czOpen);
   const acts = `${pageCan(['inbox', '', '', []]) ? btn('Open Inbox', { ic: 'mail', act: 'go', data: 'data-r="inbox"' }) : ''}${wfCan('mail') ? btn('Add candidate', { c: 'primary', ic: 'user-plus', act: 'wfAdd' }) : ''}`;
   const body = t === 'zips' ? czList() : t === 'mails' ? wfMails(M.rows, 'wfMailsC') : t === 'all' ? (L.rows.length ? wfTable('wfCrtAll', L.rows, ['name', 'client', 'via', 'stage', 'docSt', 'deSt', 'upd'], { sort: 'updatedAt', dir: -1 }) : card('', empty('No candidates yet', 'Open a client email in the Inbox and choose “Send to Team Lead”, or add a candidate here.', 'users')))
