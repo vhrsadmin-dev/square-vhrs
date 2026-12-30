@@ -7,7 +7,7 @@ import { accessFor, allRoles, can } from '../rbac.js';
 import { clientStore } from './clients.js';
 import { event } from '../workflow.js';
 import { entryStarted } from '../allocation.js';
-import { isClient, clientView } from '../clientaccess.js';
+import { isClient, clientView, ownCases } from '../clientaccess.js';
 import { TEMP_FIELDS } from '../teamtemp.js';
 import { checkStaff } from '../staff.js';
 
@@ -43,7 +43,7 @@ dataRouter.get('/bootstrap', async (req, res) => {
   const [docRows] = await pool.query('SELECT name, doc FROM collection_docs');
   const docs = Object.fromEntries(docRows.filter(r => DOCS.includes(r.name)).map(r => [r.name, JSON.parse(r.doc)]));
 
-  if (isClient(req.user)) clientView(req.user.client_code, { kv, records, docs });     // a client's portal account: only its own cases
+  if (isClient(req.user)) clientView(req.user.client_code, { kv, records, docs }, await ownCases(req.user, pool));     // a client's portal account: only its own cases
   res.set('Cache-Control', 'no-store');
   res.json({ user: publicUser(req.user), seeded, kv, records, docs, access: await accessFor(req.user) });
 });

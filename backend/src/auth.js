@@ -12,14 +12,14 @@ const MAX_FAILS = 5, LOCK_MIN = 15;
 const DUMMY_HASH = bcrypt.hashSync('not-a-real-password', 11);   // keeps unknown-email replies as slow as wrong-password ones
 
 export const publicUser = u => ({
-  id: u.id, email: u.email, name: u.name, role: u.role_id, staffId: u.staff_id, clientCode: u.client_code, mustChangePassword: !!u.must_change_pw,
+  id: u.id, email: String(u.email).endsWith('.invalid') ? '' : u.email, username: u.username || null, name: u.name, role: u.role_id, staffId: u.staff_id, clientCode: u.client_code, mustChangePassword: !!u.must_change_pw,
 });
 
 const cookieOpts = () => ({ httpOnly: true, sameSite: config.cookieSameSite, secure: config.cookieSecure || config.cookieSameSite === 'none', path: '/', maxAge: config.sessionHours * 3600e3 });
 
 export const tempPassword = () => `Sq-${crypto.randomBytes(5).toString('base64url')}${Math.floor(10 + Math.random() * 89)}`;
 export const hashPassword = pw => bcrypt.hash(pw, 11);
-const pwOk = pw => typeof pw === 'string' && pw.length >= 8 && /[A-Za-z]/.test(pw) && /\d/.test(pw);
+export const pwOk = pw => typeof pw === 'string' && pw.length >= 8 && /[A-Za-z]/.test(pw) && /\d/.test(pw);
 
 /** every request after sign-in: verify the session and that the account is still active */
 export async function requireAuth(req, res, next) {
@@ -70,9 +70,9 @@ export const authRouter = Router();
 authRouter.post('/login', async (req, res) => {
   if (throttled(req.ip)) return res.status(429).json({ error: 'Too many attempts. Wait a minute and try again.' });
   const email = String(req.body?.email || '').trim().toLowerCase(), password = String(req.body?.password || '');
-  if (!email || !password) return res.status(400).json({ error: 'Enter your work email and password.' });
-  const [[u]] = await pool.query('SELECT * FROM app_users WHERE email = ?', [email]);
-  const bad = () => res.status(401).json({ error: 'That email and password don’t match an active account.' });
+  if (!email || !password) return res.status(400).json({ error: 'Enter your username or email, and your password.' });
+  const [[u]] = await pool.query('SELECT * FROM app_users WHERE email = ? OR username = ? ORDER BY email = ? DESC LIMIT 1', [email, email, email]);
+  const bad = () => res.status(401).json({ error: 'That username or email and password don’t match an active account.' });
   if (!u) { await bcrypt.compare(password, DUMMY_HASH); return bad(); }
   if (u.locked_until && new Date(String(u.locked_until).replace(' ', 'T') + 'Z') > new Date()) return res.status(423).json({ error: `Account locked after ${MAX_FAILS} failed attempts. Try again in ${LOCK_MIN} minutes.` });
   if (!u.active) return bad();

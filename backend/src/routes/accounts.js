@@ -1,50 +1,41 @@
-/* User Management → Client users: client portal sign-in accounts (internal staff accounts follow the Users list). */
+/* Client sign-in accounts (Client Master → a client → Client login). Internal staff accounts follow the Users list. Rules: src/clientlogins.js */
 import { Router } from 'express';
-import { pool } from '../db.js';
-import { tempPassword, hashPassword } from '../auth.js';
+import { pool, tx } from '../db.js';
+import { hashPassword } from '../auth.js';
 import { can } from '../rbac.js';
+import { createLogin, listLogins, cleanUsername, checkPassword, cleanRole, freeUsername } from '../clientlogins.js';
 
 export const accountsRouter = Router();
-/* Roles & Permissions → "Manage users and teams" */
-const mgr = async (req, res) => { if (await can(req, 'users.manage')) return true; res.status(403).json({ error: 'You don’t have permission to manage accounts.', code: 'forbidden', permission: 'users.manage' }); return false; };
-const okEmail = e => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e);
+/* whoever may edit clients or manage users */
+const mgr = f => async (req, res, next) => {
+  try {
+    if (/^client/.test(req.user.role_id) || !((await can(req, 'clients.manage')) || (await can(req, 'users.manage')))) return res.status(403).json({ error: 'You don’t have permission to manage client logins.', code: 'forbidden', permission: 'clients.manage' });
+    await f(req, res);
+  } catch (e) { if (e.code === 'ER_DUP_ENTRY') res.status(409).json({ error: 'This username is already taken.', field: 'username' }); else if (e.status) res.status(e.status).json({ error: e.message, field: e.field }); else next(e); }
+};
+const one = async id => { const [[u]] = await pool.query("SELECT * FROM app_users WHERE id = ? AND role_id IN ('clientadmin','clientuser')", [id]); if (!u) throw Object.assign(new Error('This login no longer exists.'), { status: 404 }); return u; };
 
-accountsRouter.get('/accounts/client-users', async (req, res) => {
-  if (!(await mgr(req, res))) return;
-  const [rows] = await pool.query("SELECT id, email, name, role_id role, client_code client, active, last_login_at lastLogin, created_at created FROM app_users WHERE role_id IN ('clientadmin','clientuser') ORDER BY client_code, name");
-  res.json({ rows: rows.map(r => ({ ...r, active: !!r.active })) });
-});
+accountsRouter.get('/accounts/client-users', mgr(async (req, res) => { res.set('Cache-Control', 'no-store'); res.json({ rows: await listLogins(String(req.query.client || '')) }); }));
 
-accountsRouter.post('/accounts/client-users', async (req, res) => {
-  if (!(await mgr(req, res))) return;
-  const name = String(req.body?.name || '').trim(), email = String(req.body?.email || '').trim().toLowerCase();
-  const role = req.body?.role === 'clientuser' ? 'clientuser' : 'clientadmin', client = String(req.body?.client || '').trim();
-  if (!name) return res.status(400).json({ error: 'Enter the person’s name.', field: 'name' });
-  if (!okEmail(email)) return res.status(400).json({ error: 'Enter a valid email address.', field: 'email' });
-  if (!client) return res.status(400).json({ error: 'Choose the client.', field: 'client' });
-  const [[dup]] = await pool.query('SELECT id FROM app_users WHERE email = ?', [email]);
-  if (dup) return res.status(409).json({ error: 'Someone already signs in with this email.', field: 'email' });
-  const pw = tempPassword();
-  const [r] = await pool.query('INSERT INTO app_users (email, name, role_id, client_code, password_hash, must_change_pw, active) VALUES (?,?,?,?,?,1,1)', [email, name, role, client, await hashPassword(pw)]);
-  res.json({ id: r.insertId, name, email, tempPassword: pw });
-});
+accountsRouter.post('/accounts/client-users', mgr(async (req, res) => {
+  const code = String(req.body?.client || '').trim(), out = await tx(async c => {
+    const [[m]] = await c.query('SELECT code, name, spoc_email email FROM client_master WHERE code = ?', [code]); if (!m) throw Object.assign(new Error('Choose the client.'), { status: 400, field: 'client' });
+    return createLogin(c, req.body, m);
+  });
+  res.json(out);
+}));
 
-accountsRouter.patch('/accounts/client-users/:id', async (req, res) => {
-  if (!(await mgr(req, res))) return;
-  const [[u]] = await pool.query("SELECT * FROM app_users WHERE id = ? AND role_id IN ('clientadmin','clientuser')", [req.params.id]);
-  if (!u) return res.status(404).json({ error: 'Account not found' });
-  const name = req.body?.name != null ? String(req.body.name).trim() || u.name : u.name;
-  const role = ['clientadmin', 'clientuser'].includes(req.body?.role) ? req.body.role : u.role_id;
-  const active = req.body?.active != null ? (req.body.active ? 1 : 0) : u.active;
-  await pool.query('UPDATE app_users SET name = ?, role_id = ?, active = ? WHERE id = ?', [name, role, active, u.id]);
+accountsRouter.patch('/accounts/client-users/:id', mgr(async (req, res) => {
+  const u = await one(req.params.id), b = req.body || {}, name = b.name != null ? String(b.name).trim().slice(0, 190) || u.name : u.name, role = b.role != null ? cleanRole(b.role) : u.role_id, active = b.active != null ? (b.active ? 1 : 0) : u.active;
+  let username = u.username, email = u.email;
+  if (b.username != null) { username = cleanUsername(b.username); await freeUsername(pool, username, u.id); if (username.includes('@')) email = username; }
+  await pool.query('UPDATE app_users SET name = ?, role_id = ?, active = ?, username = ?, email = ? WHERE id = ?', [name, role, active, username, email, u.id]);
   res.json({ ok: true });
-});
+}));
 
-accountsRouter.post('/accounts/client-users/:id/reset-password', async (req, res) => {
-  if (!(await mgr(req, res))) return;
-  const [[u]] = await pool.query("SELECT id, name, email FROM app_users WHERE id = ? AND role_id IN ('clientadmin','clientuser')", [req.params.id]);
-  if (!u) return res.status(404).json({ error: 'Account not found' });
-  const pw = tempPassword();
-  await pool.query('UPDATE app_users SET password_hash = ?, must_change_pw = 1, failed_logins = 0, locked_until = NULL WHERE id = ?', [await hashPassword(pw), u.id]);
-  res.json({ name: u.name, email: u.email, tempPassword: pw });
-});
+/* { password, change }: a new password; also unlocks the account */
+accountsRouter.post('/accounts/client-users/:id/reset-password', mgr(async (req, res) => {
+  const u = await one(req.params.id), pw = checkPassword(req.body?.password);
+  await pool.query('UPDATE app_users SET password_hash = ?, must_change_pw = ?, failed_logins = 0, locked_until = NULL WHERE id = ?', [await hashPassword(pw), req.body?.change ? 1 : 0, u.id]);
+  res.json({ ok: true, username: u.username || u.email });
+}));

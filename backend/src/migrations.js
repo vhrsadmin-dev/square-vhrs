@@ -317,6 +317,12 @@ export const MIGRATIONS = [
       created_by INT UNSIGNED NOT NULL, created_name VARCHAR(190) NULL, created_at DATETIME NOT NULL, done_by INT UNSIGNED NULL, done_name VARCHAR(190) NULL, done_at DATETIME NULL, PRIMARY KEY (id), KEY ix_cz (status, client_code)) ${T}`);
     await c.query(`CREATE TABLE IF NOT EXISTS wf_client_zip_parts (zip_id INT UNSIGNED NOT NULL, part SMALLINT UNSIGNED NOT NULL, content MEDIUMBLOB NOT NULL, PRIMARY KEY (zip_id, part)) ${T}`);
   }],
+
+  ['2026-12-30-05-usernames', async c => {
+    /* sign in with a username (client accounts from Client Master) or with the email, as before */
+    const [h] = await c.query("SHOW COLUMNS FROM app_users LIKE 'username'");
+    if (!h.length) await c.query("ALTER TABLE app_users ADD COLUMN username VARCHAR(190) NULL COMMENT 'client accounts: sign-in name, lower case' AFTER email, ADD UNIQUE KEY uq_app_users_username (username)");
+  }],
 ];
 
 /** the first Super Admin and the permission tables need these; `conn` allows several statements */

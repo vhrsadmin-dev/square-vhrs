@@ -11,6 +11,7 @@
 import { Router } from 'express';
 import { pool, tx } from '../db.js';
 import { needs } from '../rbac.js';
+import { createLogin } from '../clientlogins.js';
 
 export const clientsRouter = Router();
 const j = v => { try { return JSON.parse(v); } catch { return null; } };
@@ -51,7 +52,8 @@ clientsRouter.get('/client-master', async (req, res) => {
 });
 
 /* PUT /api/client-master/new        create (the server gives the id)
-   PUT /api/client-master/CUS-0001   change; body.rev must be the version that was opened */
+   PUT /api/client-master/CUS-0001   change; body.rev must be the version that was opened
+   body.login (optional): { name, username, password, role, change } → a sign-in account for this client */
 clientsRouter.put('/client-master/:id', needs('clients.manage'), async (req, res) => {
   const m = req.body?.client, bad = check(m), isNew = req.params.id === 'new';
   if (bad) return res.status(400).json({ error: bad[0], field: bad[1] });
@@ -82,9 +84,11 @@ clientsRouter.put('/client-master/:id', needs('clients.manage'), async (req, res
       const [[was]] = await c.query('SELECT pos, doc FROM clients WHERE rec_key = ? FOR UPDATE', [oldCode]);
       const short = mirrorDoc(doc, was && j(was.doc)), [[mx]] = await c.query('SELECT COALESCE(MAX(pos), -1) p FROM clients'), pos = was ? was.pos : mx.p + 1;
       await c.query('INSERT INTO clients (rec_key, pos, doc, deleted, updated_by) VALUES (?,?,?,0,?) ON DUPLICATE KEY UPDATE doc = VALUES(doc), deleted = 0, updated_by = VALUES(updated_by)', [doc.code, pos, JSON.stringify(short), req.user.id]);
-      if (oldCode !== doc.code) await c.query("UPDATE clients SET deleted = 1, doc = '{}' WHERE rec_key = ?", [oldCode]);
+      if (oldCode !== doc.code) { await c.query("UPDATE clients SET deleted = 1, doc = '{}' WHERE rec_key = ?", [oldCode]); await c.query('UPDATE app_users SET client_code = ? WHERE client_code = ?', [doc.code, oldCode]); }
+      /* the client's sign-in account, in the same transaction: a username that is taken leaves nothing half saved. The password is never part of the client record */
+      let login = null; if (req.body.login) try { login = await createLogin(c, req.body.login, { code: doc.code, name: doc.name, email: spocOf(doc).email }); } catch (e) { if (e.field) e.field = `login_${e.field}`; throw e; }
       if (!doc.agreement) await c.query('DELETE FROM client_files WHERE client_id = ?', [id]);
-      return { client: doc, record: { k: doc.code, p: pos, d: short }, oldCode };
+      return { client: doc, record: { k: doc.code, p: pos, d: short }, oldCode, login };
     });
     res.json({ ok: true, ...out });
   } catch (e) {

@@ -43,8 +43,8 @@ function cstStore() {
 const cstLive = () => !!(window.SQ_BRIDGE && SQ_BRIDGE.user);
 const CST_SENT = new Map(), CST_BUSY = new Map(), CST_UP = new Set();      // id → what the server has · id → running save · uploaded agreement files
 const cstSnap = () => { if (cstLive() && CST) CST.list.forEach(c => { if (!CST_SENT.has(c.id)) CST_SENT.set(c.id, JSON.stringify(c)); }); };
-async function cstPut(c, isNew) {
-  const r = await SQ_BRIDGE.api(`/client-master/${isNew ? 'new' : encodeURIComponent(c.id)}`, { method: 'PUT', body: { client: c } });
+async function cstPut(c, isNew, login) {
+  const r = await SQ_BRIDGE.api(`/client-master/${isNew ? 'new' : encodeURIComponent(c.id)}`, { method: 'PUT', body: { client: c, ...(login ? { login } : {}) } });
   c.id = r.client.id; c.rev = r.client.rev;
   if (r.oldCode && r.oldCode !== c.code) { const i = CLIENTS.findIndex(x => x.code === r.oldCode); if (i >= 0) CLIENTS.splice(i, 1); if (CLIENT_CHECKS[r.oldCode]) { CLIENT_CHECKS[c.code] = CLIENT_CHECKS[r.oldCode]; delete CLIENT_CHECKS[r.oldCode]; } }
   if (SQ_BRIDGE.merge) SQ_BRIDGE.merge('CLIENTS', [r.record]);              // the new client is in every list and picker at once
@@ -463,8 +463,8 @@ const cstBlankCt = primary => ({ id: cstUid('ct'), name: '', designation: '', ph
 const CST_MAX_CONTACTS = 10;
 function cstDraftFor(id) {
   const c = id ? cstBy(id) : null;
-  if (!c) return { forId: null, logo: '', name: '', code: '', address: '', contacts: [cstBlankCt(true)], ispoc: '', report: '', agreement: null, billing: null, packages: [cstBlankPk()], rates: [], dirty: false };
-  return { forId: c.id, logo: c.logo || '', name: c.name, code: c.code, address: c.address, contacts: JSON.parse(JSON.stringify(c.contacts)), ispoc: c.ispoc || '', report: c.report, agreement: c.agreement ? { ...c.agreement } : null, billing: cstBill(c), packages: c.packages.length ? JSON.parse(JSON.stringify(c.packages)) : [cstBlankPk()], rates: JSON.parse(JSON.stringify(cstRates(c))), dirty: false };
+  if (!c) return { forId: null, logo: '', name: '', code: '', address: '', contacts: [cstBlankCt(true)], ispoc: '', report: '', agreement: null, billing: null, packages: [cstBlankPk()], rates: [], dirty: false, login: clBlank(true) };
+  return { forId: c.id, logo: c.logo || '', name: c.name, code: c.code, address: c.address, contacts: JSON.parse(JSON.stringify(c.contacts)), ispoc: c.ispoc || '', report: c.report, agreement: c.agreement ? { ...c.agreement } : null, billing: cstBill(c), packages: c.packages.length ? JSON.parse(JSON.stringify(c.packages)) : [cstBlankPk()], rates: JSON.parse(JSON.stringify(cstRates(c))), dirty: false, login: clBlank(false) };
 }
 const cstDraft = () => S.cstDraft || (S.cstDraft = cstDraftFor(S.custEdit || null));
 
@@ -511,6 +511,7 @@ function cstForm() {
    ${sec(4, 'indian-rupee', 'Billing & pricing', 'How this client is charged — fixed-price packages, individual checks at their own rates, or both.', `
      <div class="cst-q"><span>Billing type</span><div class="cst-seg" role="radiogroup" aria-label="Billing type">${Object.entries(CST_BILL).map(([v, l]) => `<button type="button" role="radio" aria-checked="${D.billing === v}" class="${D.billing === v ? 'on' : ''}" data-act="cstBillSet" data-v="${v}">${l}</button>`).join('')}</div></div>
      <div id="cstPkgs" class="cst-pkwrap">${cstPkgsHTML()}</div>`, 'cstPkgSec')}
+   ${cstLive() && clMay() ? sec(5, 'key-round', 'Client login', 'The username and password the client signs in with.', clFormHTML(D, c), 'cstLogSec') : ''}
   </div>`, {
     size: 'lg cst-modal', sub: edit ? `${esc(c.code)} · changes apply to new BGV cases only — existing cases keep the forms and price they were created with.` : 'Fields marked * are required.',
     foot: `<span class="small faint cst-foot-m">${edit ? `Last changed ${cstDT(c.modified)}` : ''}</span><button class="btn" data-act="cstCancel">Cancel</button><button class="btn primary" data-act="cstSave">${ic('check', 'sm')}${edit ? 'Save changes' : 'Create client'}</button>`,
@@ -699,6 +700,7 @@ function cstValidate() {
   /* prices below the client price need a reason for the Head Admin */
   if (D.billing && D.billing !== 'check') D.packages.forEach(p => { if (cstApprState(p, cstOldPk(p.id), cstFloorPk(p)) === 'new' && (p.why || '').trim().length < 3) E(`[data-pkwhy="${p.id}"]`, 'Give the reason for the Head Admin'); });
   if (D.billing && D.billing !== 'package') D.rates.forEach(r => { if (cstApprState(r, cstOldRt(r.tpl), cstFloorRt(r)) === 'new' && (r.why || '').trim().length < 3) E(`[data-rtwhy="${r.tpl}"]`, 'Give the reason for the Head Admin'); });
+  clValidate(D, E);
   return errs.find(Boolean) || null;
 }
 ACT.cstSave = el => {
@@ -750,17 +752,18 @@ ACT.cstSave = el => {
         if ((before.agreement?.key || null) !== (c.agreement?.key || null)) cstLog(c, c.agreement ? (before.agreement ? 'Agreement replaced' : 'Agreement uploaded') : 'Agreement removed', c.agreement ? c.agreement.name : before.agreement?.name || '');
       }
       reqs.forEach(([n, x]) => cstLog(c, 'Price approval requested', `${n} · ${cstAmt(x.amount)} (client price ${cstAmt(String(x.appr.floor))}) · ${x.appr.reason}`));
-      if (cstLive()) await cstPut(c, isNew); else if (!cstSave()) throw new Error('save');
+      const login = clOf(D); if (login) cstLog(c, 'Client login created', `${login.username} · ${CL_ROLES[login.role]}`);
+      if (cstLive()) await cstPut(c, isNew, login); else if (!cstSave()) throw new Error('save');
       /* a new client starts with the check forms of the packages / checks it is billed for (Assigned checks can change them) */
       let nCk = 0; if (isNew && !(CLIENT_CHECKS[c.code] || []).length) { const codes = new Set([...rates.map(r => r.tpl), ...pk.flatMap(p => p.tpls)].flatMap(id => (cstTpl(id) || {}).services || [])); const ks = BVS_CHECKS.map(x => x[0]).filter(k => [...codes].some(cd => PKG_BVS[cd] === k)); if (ks.length) { CLIENT_CHECKS[c.code] = ks; nCk = ks.length; if (cstLive()) SQ_BRIDGE.saveNow(); } }
       cstFormClose(); rerender();
       if (reqs.length) setTimeout(() => toast(`${cstPl(reqs.length, 'price')} sent for Head Admin approval — not available for new cases until approved`, 'info'), 300);
-      cstBellSync();
+      cstBellSync(); if (login) setTimeout(() => clShow(c, login), 250);
       toast(isNew ? `${esc(c.name)} created · ${CST_BILL[bill]} billing${nCk ? ` · ${nCk} ${nCk === 1 ? 'check' : 'checks'} assigned` : ' · assign its checks next'} · <a href="#" data-act="cstOpen" data-id="${c.id}">View client</a>` : `${esc(c.name)} saved`);
     } catch (err) {
       console.error(err); undo();
       toast(err.status ? esc(err.message) : 'Couldn’t save the client — please try again', 'bad');
-      const f = err.body && err.body.field; if (f === 'code' || f === 'name') { const i = $(`#cf_${f}`); if (i) { cstErr(i, err.message); i.scrollIntoView({ block: 'center' }); i.focus({ preventScroll: true }); } }
+      const f = err.body && err.body.field; if (/^login_/.test(f || '')) { const i = $(`#cl_${f.slice(6)}`); if (i) { cstErr(i, err.message); i.scrollIntoView({ block: 'center' }); i.focus({ preventScroll: true }); } } if (f === 'code' || f === 'name') { const i = $(`#cf_${f}`); if (i) { cstErr(i, err.message); i.scrollIntoView({ block: 'center' }); i.focus({ preventScroll: true }); } }
       $$('[data-act=cstSave]').forEach(b => { b.removeAttribute('aria-busy'); b.disabled = false; });
     }
   }, 450);
@@ -898,8 +901,8 @@ VIEWS.customer = () => {
    ${tile('list-checks', 'teal', 'Verification cases', cases.length, `${cases.filter(k => k.src === 'new').length} created here`)}
    ${tile('indian-rupee', 'orange', 'Agreed value', spend ? cstAmt(String(spend)) : '—', 'From priced cases')}
   </div>
-  ${tabs([['overview', `${ic('layout-dashboard', 'sm')}Overview`], ['packages', `${ic('indian-rupee', 'sm')}Pricing`, (cstHasPk(c) ? c.packages.length : 0) + (cstHasChk(c) ? cstRates(c).length : 0) || null], ['agreement', `${ic('file-text', 'sm')}Agreement`], ['cases', `${ic('list-checks', 'sm')}Verification cases`, cases.length], ['emails', `${ic('mail', 'sm')}Emails`], ['activity', `${ic('history', 'sm')}Activity history`, c.log.length]], t, 'cst', 'cf-tabs cdx-tabs')}
-  <div class="cdx-body" data-tab="${t}">${t === 'packages' ? cstTabPackages(c) : t === 'agreement' ? cstTabAgreement(c) : t === 'cases' ? cstTabCases(c, cases) : t === 'activity' ? cstTabActivity(c) : t === 'emails' ? (typeof cstTabEmails === 'function' ? cstTabEmails(c) : '') : cstTabOverview(c, cases)}</div>
+  ${tabs([['overview', `${ic('layout-dashboard', 'sm')}Overview`], ['packages', `${ic('indian-rupee', 'sm')}Pricing`, (cstHasPk(c) ? c.packages.length : 0) + (cstHasChk(c) ? cstRates(c).length : 0) || null], ['agreement', `${ic('file-text', 'sm')}Agreement`], ['cases', `${ic('list-checks', 'sm')}Verification cases`, cases.length], ...(cstLive() && clMay() ? [['login', `${ic('key-round', 'sm')}Client login`]] : []), ['emails', `${ic('mail', 'sm')}Emails`], ['activity', `${ic('history', 'sm')}Activity history`, c.log.length]], t, 'cst', 'cf-tabs cdx-tabs')}
+  <div class="cdx-body" data-tab="${t}">${t === 'packages' ? cstTabPackages(c) : t === 'agreement' ? cstTabAgreement(c) : t === 'cases' ? cstTabCases(c, cases) : t === 'activity' ? cstTabActivity(c) : t === 'login' && clMay() ? clTab(c) : t === 'emails' ? (typeof cstTabEmails === 'function' ? cstTabEmails(c) : '') : cstTabOverview(c, cases)}</div>
   </div>`;
 };
 const cstAgreedValue = cases => cases.filter(k => k.amount !== '').reduce((a, k) => a + (+k.amount || 0), 0);

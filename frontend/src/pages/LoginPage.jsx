@@ -15,7 +15,7 @@ export default function LoginPage() {
 
   const submit = async e => {
     e.preventDefault();
-    if (!email.trim() || !password) { setError('Enter your work email and passwords.'); return; }
+    if (!email.trim() || !password) { setError(kind === 'Internal' ? 'Enter your work email and password.' : 'Enter your username and password.'); return; }
     setBusy(true); setError('');
     try {
       await login(email.trim(), password);
@@ -52,9 +52,9 @@ export default function LoginPage() {
           </div>
           <div className="col" style={{ marginTop: 18, gap: 14 }}>
             <div className="field">
-              <label htmlFor="lg-email">Work email -- </label>
-              <input id="lg-email" className="input" type="email" autoComplete="username" value={email}
-                placeholder={kind === 'Internal' ? 'name@voltechhr.in' : 'name@yourcompany.com'}
+              <label htmlFor="lg-email">{kind === 'Internal' ? 'Work email' : 'Username or email'}</label>
+              <input id="lg-email" className="input" type="text" autoCapitalize="none" spellCheck={false} autoComplete="username" value={email}
+                placeholder={kind === 'Internal' ? 'name@voltechhr.in' : 'Username given by Voltech'}
                 onChange={e => { setEmail(e.target.value); setError(''); }} aria-invalid={!!error} />
             </div>
             <div className="field">

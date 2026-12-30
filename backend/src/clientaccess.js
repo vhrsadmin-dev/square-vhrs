@@ -12,9 +12,12 @@ export const clientGate = (req, res, next) => (!isClient(req.user) || OPEN.some(
 const INTERNAL = ['dupNote', 'by', 'de', 'exec', 'remarks', 'docCol'];
 export const clientRecord = d => { const x = { ...d }; INTERNAL.forEach(k => delete x[k]); return x; };
 
-/** cut the start-up data down to one client, in place */
-export function clientView(code, { kv, records, docs }) {
-  const own = { CANDS: d => d.client === code, BATCHES: d => d.client === code, CLIENTS: d => d.code === code };
+/** Client Admin: null (all cases of the organisation) · Client User: Set of the cases this person added */
+export async function ownCases(u, db) { if (u.role_id !== 'clientuser') return null; const [r] = await db.query('SELECT cand_id FROM wf_candidates WHERE created_by = ? AND client_code = ?', [u.id, u.client_code]); return new Set(r.map(x => x.cand_id)); }
+
+/** cut the start-up data down to one client, in place; mine: ownCases() */
+export function clientView(code, { kv, records, docs }, mine = null) {
+  const own = { CANDS: d => d.client === code && (!mine || mine.has(d.id)), BATCHES: d => d.client === code && !mine, CLIENTS: d => d.code === code };
   for (const [name, rows] of Object.entries(records)) records[name] = own[name] ? rows.filter(r => r.d && own[name](r.d)).map(r => (name === 'CANDS' ? { ...r, d: clientRecord(r.d) } : r)) : [];
   for (const k of Object.keys(docs)) if (!['CLIENT_CHECKS', 'HOLIDAYS'].includes(k)) delete docs[k];
   if (docs.CLIENT_CHECKS) docs.CLIENT_CHECKS = { [code]: docs.CLIENT_CHECKS[code] || [] };
