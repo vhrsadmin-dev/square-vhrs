@@ -51,7 +51,7 @@ const wfReq = checks => { const map = new Map(); checks.forEach(k => ncDocsOfCod
   if (window.SQ_BRIDGE) NAV.forEach(g => g.items.forEach(i => { if (typeof i[4] === 'number') i[4] = 0; }));   // the fixed sample counts on the menu
 }
 const wfBadges = () => { const c = (WF.sum || {}).counts, r = (WF.sum || {}).returned; if (!c) return;
-  const B = { 'mail-check': (WF.sum.mails || {}).open || 0, 'wf-crt': (wfCan('mail') ? c.crt + (r.handovers || 0) : 0), 'wf-lead': wfCan('assign') ? c.tl + c.collected : 0, collection: WF.sum.mine.docs || 0, 'wf-mine': (WF.sum.mine.docs || 0) + (WF.sum.mine.entry || 0), ...csBadges() }; let ch = false;
+  const B = { 'mail-check': (WF.sum.mails || {}).open || 0, 'wf-crt': (wfCan('mail') ? c.crt + (r.handovers || 0) + (WF.sum.zips || 0) : 0), 'wf-lead': wfCan('assign') ? c.tl + c.collected : 0, collection: WF.sum.mine.docs || 0, 'wf-mine': (WF.sum.mine.docs || 0) + (WF.sum.mine.entry || 0), ...csBadges() }; let ch = false;
   NAV.forEach(g => g.items.forEach(i => { if (B[i[0]] != null && i[4] !== B[i[0]]) { i[4] = B[i[0]]; ch = true; } }));
   if (ch && $('#nav') && typeof navHTML === 'function') { $('#nav').innerHTML = navHTML(); navMark(); } };
 
@@ -72,6 +72,7 @@ const wfPage = st => ({ crt: 'wf-crt', tl: 'wf-lead', docs: wfCan('assign') ? 'w
 /* a notice → the page where its work is */
 const wfNewsOpen = n => {
   closeAll(true);
+  if (/^ZIP file from a client/.test(n.action)) { S.czOpen = null; S.wfOpen = null; CZ.rows = null; S.tab.wfcrt = 'zips'; WF.lists = {}; go('wf-crt'); return; }
   if (/^Client email/.test(n.action)) { deskStale(); go('mail-check'); return; }
   if (/deputy/.test(n.action)) { location.assign('/wf-lead'); return; }
   if (/insufficien|suggestion/i.test(n.action) && (csCan('checks.assign') || wfCan('assign') || csCan('reports.deliver'))) { S.csOpen = null; csStale(); go(/suggestion/i.test(n.action) ? 'suggestion' : 'insufficiency'); return; }
@@ -121,9 +122,10 @@ document.addEventListener('click', e => { const a = e.target.closest && e.target
 VIEWS['wf-crt'] = wfView(() => {
   const L = wfList('crt'), M = wfList('mails'); if (!L.rows || !M.rows || L.err || M.err) return `${wfHead('CRT Intake')}${wfWait(L.err ? L : M)}`;
   const mine = L.rows.filter(r => r.stage === 'crt'), back = M.rows.filter(h => h.status === 'Returned');
-  const [t, bar] = wfTabs('wfcrt', [['todo', 'To complete', mine.length || null], ['mails', 'Emails sent', M.rows.length || null], ['all', 'All candidates', L.rows.length || null]]);
+  const [t, bar] = wfTabs('wfcrt', [['todo', 'To complete', mine.length || null], ['mails', 'Emails sent', M.rows.length || null], ['zips', 'ZIP files', WF.sum.zips || null], ['all', 'All candidates', L.rows.length || null]]);
+  if (t === 'zips' && S.czOpen) return czPage(S.czOpen);
   const acts = `${pageCan(['inbox', '', '', []]) ? btn('Open Inbox', { ic: 'mail', act: 'go', data: 'data-r="inbox"' }) : ''}${wfCan('mail') ? btn('Add candidate', { c: 'primary', ic: 'user-plus', act: 'wfAdd' }) : ''}`;
-  const body = t === 'mails' ? wfMails(M.rows, 'wfMailsC') : t === 'all' ? (L.rows.length ? wfTable('wfCrtAll', L.rows, ['name', 'client', 'via', 'stage', 'docSt', 'deSt', 'upd'], { sort: 'updatedAt', dir: -1 }) : card('', empty('No candidates yet', 'Open a client email in the Inbox and choose “Send to Team Lead”, or add a candidate here.', 'users')))
+  const body = t === 'zips' ? czList() : t === 'mails' ? wfMails(M.rows, 'wfMailsC') : t === 'all' ? (L.rows.length ? wfTable('wfCrtAll', L.rows, ['name', 'client', 'via', 'stage', 'docSt', 'deSt', 'upd'], { sort: 'updatedAt', dir: -1 }) : card('', empty('No candidates yet', 'Open a client email in the Inbox and choose “Send to Team Lead”, or add a candidate here.', 'users')))
     : (mine.length ? wfTable('wfCrtT', mine, ['name', 'client', 'contact', 'via', 'docs', 'upd'], { sort: 'updatedAt', dir: -1, bulk: wfCan('mail') ? [{ l: 'Share with Data Entry', ic: 'send', act: 'wfShareSel' }] : null }) : card('', empty('Nothing to complete', 'Cases that clients add in the portal, candidates you save without sharing, and candidates the Team Lead returns are listed here.', 'circle-check')));
   return `${wfHead('CRT Intake', acts)}${back.length ? `<div class="callout warn u-mb-gap">${ic('undo-2')}<div class="grow"><b>${wfPl(back.length, 'email')} returned by the Team Lead:</b> ${back.map(h => `<a href="#" data-act="wfMail" data-id="${h.id}">${esc(h.subject || h.code)}</a>`).join(', ')}</div></div>` : ''}<div class="wf-bar">${bar}</div>${body}`;
 });
@@ -254,7 +256,7 @@ ACT.wfReturn = wfGuard(() => { const O = WF.open, col = O.can.returnDocs; reason
 const WF_VIA = ['Email', 'Client Portal', 'BGV Portal'];
 const WF_FIRST = ['first', 'last', 'contact', 'email', 'emp'];
 ACT.wfAdd = el => {
-  const h = el && el.dataset && el.dataset.hand && WF.hand ? WF.hand.handover : null, cls = baClients(), D = h ? `data-hand="${h.id}"` : '';
+  const z = WF.zip = el && el.zip || null, h = el && el.dataset && el.dataset.hand && WF.hand ? WF.hand.handover : null, cls = baClients(), D = h ? `data-hand="${h.id}"` : '';
   if (!cls.length) { toast('Add a client in User Management → Client Master first', 'warn'); return; }
   modal('Add candidate', `<div id="wfAdd"><fieldset class="pt-way wa-way"><legend class="sr-only">Documents</legend><label><input type="radio" name="waDocs" value="1" data-change="wfAddWay"><span><b>With documents</b><small>The client sent the documents. The case goes straight to data entry.</small></span></label><label><input type="radio" name="waDocs" value="0" data-change="wfAddWay"><span><b>Without documents</b><small>Data Entry collects them from the candidate.</small></span></label></fieldset>
      <div id="waRest" hidden><div class="form-grid u-mt-14px" id="waF">${field('Client', sel(cls.map(c => [c.code, c.name]), { id: 'waClient', ph: 'Choose the client', v: h ? h.client : '', attr: `data-change="wfAddClient" ${h ? 'disabled' : ''}` }), { req: true })}${h ? '' : field('Received through', sel(WF_VIA, { id: 'waVia', v: 'Email' }))}${wfFields({}, 'wa_', false, {}, WF_FIRST).replace(/(for="wa_emp"[^>]*>|<label>)(Client employee code)/, '$1Employee code (optional)')}
@@ -263,7 +265,8 @@ ACT.wfAdd = el => {
      <details class="wa-more"><summary>More details <span class="faint">(optional, Data Entry fills them)</span></summary><div class="form-grid">${wfFields({}, 'wa_', false, {}, null, WF_FIRST)}${field('Remarks', ta({ id: 'wa_remarks' }), { full: true })}</div></details></div>
      <div id="waDup"></div><p class="small" id="waErr" role="alert" style="color:var(--bad)"></p></div>`,
     { size: 'lg', sub: h ? `From the email “${esc(h.subject || '')}”` : '', foot: `<button class="btn" data-act="closeAll">Cancel</button>${btn('Save for later', { act: 'wfAddGo', data: `data-share="0" ${D}`, dis: true })}${btn('Save and share with Data Entry', { c: 'primary', ic: 'send', act: 'wfAddGo', data: `data-share="1" ${D}`, dis: true })}` });
-  ACT.wfAddClient({ value: h ? h.client : '' });
+  if (z) { $('#waClient').value = z.client; $('#waClient').disabled = true; if ($('#waVia')) $('#waVia').value = 'BGV Portal'; const w = $('input[name="waDocs"][value="1"]'); w.checked = true; $('input[name="waDocs"][value="0"]').disabled = true; $('#wa_first').value = z.first; $('#wa_last').value = z.last; ACT.wfAddWay(); $('#waFilesF').hidden = true; $('#waF').insertAdjacentHTML('beforeend', `<div class="field full"><p class="small">${ic('archive', 'sm')} ${wfPl(z.files.length, 'document')} from <b>${esc(z.name)}</b> will be added to the case.</p></div>`); }
+  ACT.wfAddClient({ value: h ? h.client : z ? z.client : '' });
 };
 document.addEventListener('input', e => { const x = e.target.closest && e.target.closest('#wfAdd .field.bad'); if (x) { x.classList.remove('bad'); x.querySelector('.err')?.remove(); } });
 const waWith = () => ($('input[name="waDocs"]:checked') || {}).value === '1';
@@ -280,11 +283,12 @@ ACT.wfAddGo = async el => {
   const ck = wfChecks(client, (CLIENT_CHECKS[client] || []).length ? $$('.wa-ck:checked').map(x => x.value) : []), btns = $$('.modal .m-f .btn'); btns.forEach(b => { b.disabled = true; });
   try {
     await wfFlush();
-    const r = await wfApi('/candidates', 'POST', { client, fields: { ...wfRead('wa_'), remarks: $('#wa_remarks').value }, checks: ck, req: wfReq(ck), docsAvailable: withDocs, channel: ($('#waVia') || {}).value || null, share: share && !files.length, handover: +el.dataset.hand || null, dupReason: ($('#waWhy') || {}).value || '' });
+    const r = await wfApi('/candidates', 'POST', { client, fields: { ...wfRead('wa_'), remarks: $('#wa_remarks').value }, checks: ck, req: wfReq(ck), docsAvailable: withDocs, channel: ($('#waVia') || {}).value || null, share: share && !files.length && !WF.zip, handover: +el.dataset.hand || null, dupReason: ($('#waWhy') || {}).value || '' });
     wfTake(r.record); const id = r.record.k, name = esc(r.record.d.name); let failed = 0;
     /* the files first, then the case goes on: Data Entry never sees it without them */
     for (const [i, f] of files.entries()) { $('#waErr').textContent = `Uploading ${f.name} (${i + 1} of ${files.length})…`; try { await SQ_BRIDGE.api('/documents', { method: 'POST', body: { cand: id, check: 'doc:unsorted', name: f.name, type: f.type || 'application/zip', data: await deFileData(f) } }); } catch (e) { failed++; toast(`${esc(f.name)}: ${esc(e.message)}`, 'bad'); } }
-    if (files.length && share && !failed) await wfApi('/share', 'POST', { ids: [id] });
+    if (WF.zip) try { await wfApi(`/client-zips/${WF.zip.id}/to-case`, 'POST', { cand: id, files: WF.zip.files }); CZ.one = null; } catch (e) { failed++; toast(esc(e.message), 'bad'); }
+    if ((files.length || WF.zip) && share && !failed) await wfApi('/share', 'POST', { ids: [id] });
     closeAll(true); WF.hand = null; if (failed) { toast(`${name} is saved, but not shared: ${wfPl(failed, 'file')} could not be uploaded`, 'warn'); WF.lists = {}; wfGo(id, 'crt'); return; }
     toast(`${name} added${share ? ' and shared with Data Entry' : ''}`); wfReload();
   } catch (e) {

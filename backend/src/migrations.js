@@ -308,6 +308,15 @@ export const MIGRATIONS = [
       if (JSON.stringify([p, a]) !== n0) await c.query('UPDATE rbac_roles SET pages = ?, actions = ? WHERE id = ?', [JSON.stringify(p), JSON.stringify(a), r.id]);
     }
   }],
+
+  ['2026-12-30-04-client-zip-files', async c => {
+    /* ZIP files with the documents of many candidates, from the client portal to CRT (src/clientzips.js) */
+    await c.query(`CREATE TABLE IF NOT EXISTS wf_client_zips (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT, client_code VARCHAR(60) NOT NULL, client_name VARCHAR(255) NOT NULL, file_name VARCHAR(255) NOT NULL, size_bytes INT UNSIGNED NOT NULL, note VARCHAR(1000) NULL,
+      status VARCHAR(10) NOT NULL DEFAULT 'uploading' COMMENT 'uploading · new · done', docs INT NOT NULL DEFAULT 0 COMMENT 'PDFs and images inside', files MEDIUMTEXT NULL COMMENT 'JSON: what is inside', used MEDIUMTEXT NULL COMMENT 'JSON: file number → candidate',
+      created_by INT UNSIGNED NOT NULL, created_name VARCHAR(190) NULL, created_at DATETIME NOT NULL, done_by INT UNSIGNED NULL, done_name VARCHAR(190) NULL, done_at DATETIME NULL, PRIMARY KEY (id), KEY ix_cz (status, client_code)) ${T}`);
+    await c.query(`CREATE TABLE IF NOT EXISTS wf_client_zip_parts (zip_id INT UNSIGNED NOT NULL, part SMALLINT UNSIGNED NOT NULL, content MEDIUMBLOB NOT NULL, PRIMARY KEY (zip_id, part)) ${T}`);
+  }],
 ];
 
 /** the first Super Admin and the permission tables need these; `conn` allows several statements */

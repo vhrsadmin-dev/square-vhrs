@@ -4,7 +4,7 @@
  */
 export const isClient = u => /^client/.test(u?.role_id || '');
 
-const OPEN = [/^GET \/(bootstrap|rbac\/me|candidates|candidates\/[^/]+|batches|clients|summary|portal\/cases)$/, /^POST \/(sync|portal\/cases|portal\/cases\/[^/]+\/files)$/];
+const OPEN = [/^GET \/(bootstrap|rbac\/me|candidates|candidates\/[^/]+|batches|clients|summary|portal\/cases|portal\/zips)$/, /^PUT \/portal\/zips\/\d+\/parts\/\d+$/, /^POST \/(sync|portal\/cases|portal\/cases\/bulk|portal\/cases\/[^/]+\/files|portal\/zips|portal\/zips\/\d+\/finish)$/];
 /** middleware, after requireAuth: a client account reaches nothing outside this list */
 export const clientGate = (req, res, next) => (!isClient(req.user) || OPEN.some(r => r.test(`${req.method} ${req.path.replace(/\/$/, '')}`)) ? next() : res.status(403).json({ error: 'This is for Voltech staff.', code: 'forbidden' }));
 

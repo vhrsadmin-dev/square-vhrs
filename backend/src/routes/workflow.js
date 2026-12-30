@@ -91,7 +91,7 @@ workflowRouter.get('/workflow/summary', needs(...ANY, 'checks.assign', 'qc.revie
     [news] = await pool.query(`SELECT id, cand_id cand, handover_id handover, check_id \`check\`, target_act act, target_team team, action, to_stage toStage, note, by_name byName, at FROM wf_events WHERE id > ? AND COALESCE(by_user, 0) <> ? AND ${sql} ORDER BY id DESC LIMIT 5`, [after, me, ...p]);
   }
   res.set('Cache-Control', 'no-store');
-  res.json({ stages: STAGES, counts: ownOnly(A) ? mine : n, mine, returned: { ...ret, handovers: +h.n }, cases: await caseSummary(A, me, req.access.vteams), mails: await openMails(A), lastEvent: +mx.id, news });
+  res.json({ stages: STAGES, counts: ownOnly(A) ? mine : n, mine, returned: { ...ret, handovers: +h.n }, cases: await caseSummary(A, me, req.access.vteams), mails: await openMails(A), zips: A.has('workflow.mail') ? +(await pool.query("SELECT COUNT(*) n FROM wf_client_zips WHERE status = 'new'"))[0][0].n : 0, lastEvent: +mx.id, news });
 }));
 
 /* everything that was for me, newest first (bell) */
