@@ -5,7 +5,7 @@ import { accessFor, needs, needsOrDesk, staffAccess } from '../rbac.js';
 import { loadConfig, remoteAttachment } from '../mailsync.js';
 import { STAGES, parse, nowSql, fail, event, lockCand, patchRecord, move, readFields, recordFields, typedFields, findDuplicates, createCandidate, candidateLock, allocationLock, setRequired, cleanReq, recordChecks, refreshDocs, openItems, fileGuard } from '../workflow.js';
 import { cleanChannel, getSla, autoPool, balance, entryStarted } from '../allocation.js';
-import { routeChecks, workloads, caseSummary, newsRules } from '../casework.js';
+import { routeChecks, workloads, caseSummary, newsRules, isVerifier } from '../casework.js';
 import { createLink, latestLink, linkUrl, publicLinkView } from './uploadlinks.js';
 import { sendLinkMail } from '../followups.js';
 import { zip } from '../report.js';
@@ -91,7 +91,7 @@ workflowRouter.get('/workflow/summary', needs(...ANY, 'checks.assign', 'qc.revie
     [news] = await pool.query(`SELECT id, cand_id cand, handover_id handover, check_id \`check\`, target_act act, target_team team, action, to_stage toStage, note, by_name byName, at FROM wf_events WHERE id > ? AND COALESCE(by_user, 0) <> ? AND ${sql} ORDER BY id DESC LIMIT 5`, [after, me, ...p]);
   }
   res.set('Cache-Control', 'no-store');
-  res.json({ stages: STAGES, counts: ownOnly(A) ? mine : n, mine, returned: { ...ret, handovers: +h.n }, cases: await caseSummary(A, me, req.access.vteams), mails: await openMails(A), zips: A.has('workflow.mail') ? +(await pool.query("SELECT COUNT(*) n FROM wf_client_zips WHERE status = 'new'"))[0][0].n : 0, lastEvent: +mx.id, news });
+  res.json({ stages: STAGES, counts: ownOnly(A) ? mine : n, mine, returned: { ...ret, handovers: +h.n }, cases: await caseSummary(A, me, req.access.vteams), mails: await openMails(A), zips: A.has('workflow.mail') ? +(await pool.query("SELECT COUNT(*) n FROM wf_client_zips WHERE status = 'new'"))[0][0].n : 0, leadZips: A.has('workflow.assign') && !isVerifier(A, req.access.vteams) ? +(await pool.query("SELECT COUNT(*) n FROM wf_client_zips WHERE status = 'assigned'"))[0][0].n : 0, lastEvent: +mx.id, news });
 }));
 
 /* everything that was for me, newest first (bell) */
@@ -302,7 +302,7 @@ workflowRouter.put('/workflow/candidates/:id', needs(...ANY), wrap(async (req, r
 }));
 
 /* CRT → Data Entry */
-workflowRouter.post('/workflow/share', needs('workflow.mail'), wrap(async (req, res) => {
+workflowRouter.post('/workflow/share', needs('workflow.mail', 'workflow.assign'), wrap(async (req, res) => {
   const ids = (Array.isArray(req.body?.ids) ? req.body.ids : []).map(String).slice(0, 200); if (!ids.length) fail(400, 'Choose the candidates.');
   await tx(async c => { for (const id of ids) { const w = await lockCand(c, id); if (w.stage !== 'crt') fail(409, `${w.name} is already “${STAGES[w.stage]}”.`);
     await move(c, w, w.docs_available ? 'collected' : 'tl', { user: req.user, action: w.docs_available ? 'Received with documents · ready for batch' : 'Shared with Data Entry', note: [w.docs_available && `${w.name} · ${w.client_name || w.client_code}`, txt(req.body?.note)].filter(Boolean).join(' · '), act: w.docs_available ? 'workflow.assign' : null, set: { shared_by: req.user.id, shared_name: req.user.name, shared_at: nowSql(), return_reason: null, returned_by: null } }); } });

@@ -76,6 +76,21 @@ export async function deputies(conn = pool) {
   return String((r && r.v) || '').split(',').map(Number).filter(Boolean);
 }
 
+/** the Team Lead chosen for each verification team (Operations → a team → Team Leads): { address: [user id], … }. Empty = whoever leads it by role and team name */
+export async function teamLeads(conn = pool) {
+  const [rows] = await conn.query("SELECT s.k, u.id FROM wf_settings s JOIN app_users u ON u.active = 1 AND FIND_IN_SET(u.id, s.v) WHERE s.k LIKE 'lead.%'").catch(e => { if (e.code === 'ER_NO_SUCH_TABLE') return [[]]; throw e; });
+  return Object.fromEntries(Object.keys(TEAMS).map(t => [t, rows.filter(r => r.k === `lead.${t}`).map(r => r.id)]));
+}
+/** which teams a person leads. Changes acts (“Assign checks” follows from being Team Lead) → { vteams: teams the work of this person covers, pteams: team pages in the menu, leads } */
+function leadScope(id, acts, v, L) {
+  const T = Object.keys(TEAMS), set = T.filter(t => L[t].length), named = set.filter(t => L[t].includes(id)), was = acts.has('checks.assign'), same = leads => ({ vteams: v, pteams: v, leads });
+  if (acts.has('roles.manage') || acts.has('mails.oversee')) return same([]);                                    // Admin, Operations Head: all teams
+  if (!set.length || (!named.length && acts.has('workflow.assign') && !v.length)) return same(was ? v.filter(t => TEAMS[t]) : []);
+  const own = was ? (v.length ? v : T).filter(t => TEAMS[t] && !L[t].length) : [], leads = T.filter(t => own.includes(t) || named.includes(t));
+  if (!leads.length) { acts.delete('checks.assign'); return same([]); }
+  acts.add('checks.assign'); return { vteams: leads, pteams: [...new Set([...v.filter(t => TEAMS[t]), ...leads])], leads };
+}
+
 /** what this signed-in person may open and do */
 export async function accessFor(user, conn = pool) {
   let label = '', team = '';
@@ -84,11 +99,13 @@ export async function accessFor(user, conn = pool) {
   const [[a]] = await conn.query('SELECT grants, denies FROM rbac_user_access WHERE user_id = ?', [user.id]);
   const { role, grants, denies, acts } = resolve(user, label, a, roles);
   const deputy = !role.client && acts.has('workflow.collect') && !acts.has('workflow.assign') && (await deputies(conn)).includes(user.id); if (deputy) acts.add('workflow.assign');
+  const scope = role.client ? { vteams: [], pteams: [], leads: [] } : leadScope(user.id, acts, verifyTeams(team), await teamLeads(conn));
+  const lead = scope.leads.flatMap(t => [`vf-${t}`, 'insufficiency', 'suggestion']);                            // the pages a Team Lead needs, whatever the role has
   const desk = !denies.includes(DESK) && (role.pages.includes(DESK) || grants.includes(DESK) || deputy);
   return {
-    deputy, vteams: verifyTeams(team),                // verification teams (empty = all)
+    deputy, ...scope,                         // verification teams (empty = all)
     desk,                                     // may open Team Candidates; assigning still needs workflow.assign
-    roleId: role.id, roleName: role.name, base: role.base, pages: desk ? [...new Set([...role.pages, DESK])] : role.pages, grants, denies, actions: [...acts],
+    roleId: role.id, roleName: role.name, base: role.base, pages: [...new Set([...role.pages, ...(desk ? [DESK] : []), ...lead])], grants, denies, actions: [...acts],
     tz: process.env.APP_TZ || 'Asia/Kolkata',
     roles: roles.map(r => ({ id: r.id, name: r.name, base: r.base, client: r.client, pages: acts.has('roles.manage') ? r.pages : undefined })),
     profiles: PROFILES.map(([id, name]) => ({ id, name })), catalog: { actions: actionList() },
@@ -100,8 +117,8 @@ export async function staffAccess(conn = pool) {
   const roles = await allRoles(conn);
   const [users] = await conn.query("SELECT id, name, email, role_id, staff_id FROM app_users WHERE active = 1 AND role_id NOT IN ('clientadmin','clientuser') ORDER BY name");
   const [staff] = await conn.query('SELECT rec_key, doc FROM staff WHERE deleted = 0'), [own] = await conn.query('SELECT user_id, grants, denies FROM rbac_user_access');
-  const S = new Map(staff.map(s => [s.rec_key, parse(s.doc) || {}])), O = new Map(own.map(o => [o.user_id, o])), D = await deputies(conn);
-  return users.map(u => { const s = S.get(u.staff_id) || {}, r = resolve(u, s.role, O.get(u.id), roles), deputy = D.includes(u.id) && r.acts.has('workflow.collect') && !r.acts.has('workflow.assign'); if (deputy) r.acts.add('workflow.assign'); return { deputy, id: u.id, name: u.name, email: u.email, staffId: u.staff_id, team: s.team || '', role: r.role.name, away: /leave/i.test(s.status || ''), acts: r.acts }; });
+  const S = new Map(staff.map(s => [s.rec_key, parse(s.doc) || {}])), O = new Map(own.map(o => [o.user_id, o])), D = await deputies(conn), L = await teamLeads(conn);
+  return users.map(u => { const s = S.get(u.staff_id) || {}, r = resolve(u, s.role, O.get(u.id), roles), deputy = D.includes(u.id) && r.acts.has('workflow.collect') && !r.acts.has('workflow.assign'); if (deputy) r.acts.add('workflow.assign'); const { leads } = leadScope(u.id, r.acts, verifyTeams(s.team), L); return { deputy, leads, id: u.id, name: u.name, email: u.email, staffId: u.staff_id, team: s.team || '', role: r.role.name, away: /leave/i.test(s.status || ''), acts: r.acts }; });
 }
 
 export async function can(req, key) {

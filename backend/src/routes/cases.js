@@ -1,7 +1,7 @@
 /* Verification API: checks of the teams · insufficiencies and suggestions · QC · reports. Rules: src/casework.js. Permissions: src/rbac.js. */
 import { Router } from 'express';
 import { pool, tx } from '../db.js';
-import { accessFor, needs, staffAccess, TEAMS, verifyTeams } from '../rbac.js';
+import { accessFor, needs, staffAccess, teamLeads, TEAMS, verifyTeams } from '../rbac.js';
 import { parse, nowSql, fail, event, lockCand, patchRecord, move, typedFields, mob10, STAGES } from '../workflow.js';
 import { setCheck, caseToQc, workloads, confirmName, dayCount, secs, inTeams, isVerifier } from '../casework.js';
 import { sendWork, emails, badEmail } from '../workmail.js';
@@ -43,6 +43,22 @@ casesRouter.get('/cases/people', needs(...TEAM), wrap(async (req, res) => {
   const L = await workloads(), team = String(req.query.team || ''), all = (await staffAccess()).filter(u => u.acts.has('workflow.verify'));
   const out = all.map(u => { const v = verifyTeams(u.team); return { id: u.id, name: u.name, role: u.role, team: u.team, away: u.away, load: L.get(u.id) || {}, own: v.includes(team), other: v.length > 0 && !v.includes(team) }; });
   res.json({ rows: out.sort((a, b) => b.own - a.own || a.other - b.other || a.name.localeCompare(b.name)) });
+}));
+/* one Team Lead for each verification team: receives its new checks, assigns them, handles its insufficiencies and suggestions */
+const BOSS = ['mails.oversee', 'users.manage'], mayLead = u => u.acts.has('workflow.verify') && !['workflow.assign', 'roles.manage', 'mails.oversee'].some(k => u.acts.has(k));
+casesRouter.get('/cases/leads', needs(...TEAM, ...BOSS), wrap(async (req, res) => {
+  const A = await acts(req), all = await staffAccess(), L = await teamLeads(), may = BOSS.some(k => A.has(k));
+  res.set('Cache-Control', 'no-store');
+  res.json({ may, teams: Object.keys(TEAMS).map(t => ({ team: t, name: TEAMS[t], chosen: L[t][0] || null, leads: all.filter(u => u.leads.includes(t)).map(u => ({ id: u.id, name: u.name, away: u.away })) })), people: may ? all.filter(mayLead).map(u => ({ id: u.id, name: u.name, team: u.team, role: u.role, away: u.away })) : [] });
+}));
+/* { leads: { address: user id or null, … } }; null = as in the user list */
+casesRouter.put('/cases/leads', needs(...BOSS), wrap(async (req, res) => {
+  const b = req.body?.leads || {}, all = await staffAccess(), was = await teamLeads(), at = later(0), T = Object.keys(TEAMS).filter(t => t in b), P = new Map();
+  for (const t of T) { if (!b[t]) continue; const u = all.find(x => x.id === +b[t] && mayLead(x)); if (!u) fail(400, `Choose somebody of the verification teams for ${TEAMS[t]}.`, { field: t }); P.set(t, u); }
+  await tx(async c => { for (const t of T) { const u = P.get(t);
+    if (u) await c.query('INSERT INTO wf_settings (k, v, updated_name, updated_at) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE v = VALUES(v), updated_name = VALUES(updated_name), updated_at = VALUES(updated_at)', [`lead.${t}`, String(u.id), req.user.name, at]); else await c.query('DELETE FROM wf_settings WHERE k = ?', [`lead.${t}`]);
+    if (u && !was[t].includes(u.id) && !u.leads.includes(t)) await event(c, { action: `You are the Team Lead: ${TEAMS[t]}`, note: 'New checks of this team come to you. Reload Square to see the page.', target: u.id, act: '-', user: req.user }); } });
+  res.json({ ok: true });
 }));
 casesRouter.get('/cases/checks', needs(...TEAM), wrap(async (req, res) => {
   const A = await acts(req), v = req.access.vteams || [], w = [], p = [];

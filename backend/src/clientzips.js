@@ -1,6 +1,7 @@
 /* ZIP files that a client sends with the documents of many candidates (Client Portal → Add candidates → ZIP upload).
    The ZIP comes in parts of 4 MB and stays in parts, so neither nginx nor MySQL's max_allowed_packet limits its size, and one file of it
-   is read without loading the rest. CRT opens it in CRT Intake → ZIP files and puts the documents into cases. */
+   is read without loading the rest. CRT assigns it in CRT Intake → ZIP files to the Data Entry Team Lead, who puts the documents into cases
+   (Team Candidates → ZIP files). */
 import zlib from 'node:zlib';
 import { pool } from './db.js';
 import { fail } from './workflow.js';

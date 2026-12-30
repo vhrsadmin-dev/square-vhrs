@@ -323,6 +323,12 @@ export const MIGRATIONS = [
     const [h] = await c.query("SHOW COLUMNS FROM app_users LIKE 'username'");
     if (!h.length) await c.query("ALTER TABLE app_users ADD COLUMN username VARCHAR(190) NULL COMMENT 'client accounts: sign-in name, lower case' AFTER email, ADD UNIQUE KEY uq_app_users_username (username)");
   }],
+
+  ['2026-12-30-06-zip-to-team-lead', async c => {
+    /* CRT gives a client's ZIP file to the Data Entry Team Lead: status new → assigned → done */
+    const [h] = await c.query('SHOW COLUMNS FROM wf_client_zips'), names = new Set(h.map(r => r.Field));
+    for (const [n, d] of [['lead_id', "INT UNSIGNED NULL COMMENT 'Data Entry Team Lead'"], ['lead_name', 'VARCHAR(190) NULL'], ['assigned_by', 'INT UNSIGNED NULL'], ['assigned_name', 'VARCHAR(190) NULL'], ['assigned_at', 'DATETIME NULL'], ['lead_note', 'VARCHAR(1000) NULL']]) if (!names.has(n)) await c.query(`ALTER TABLE wf_client_zips ADD COLUMN ${n} ${d}`);
+  }],
 ];
 
 /** the first Super Admin and the permission tables need these; `conn` allows several statements */

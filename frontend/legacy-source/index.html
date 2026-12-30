@@ -951,7 +951,7 @@ function bindBnav() {
   let rz = 0; addEventListener('resize', () => { bnPopHide(); clearTimeout(rz); rz = setTimeout(() => { const b = $('#bnav'); if (b) b.classList.remove('has-ind'); bnIndicate($('#bnav .bn-it.on')); }, 120); });
 }
 const NAV_ICON = { 'Mailbox': 'mail', 'Case Management': 'folder-kanban', 'Operations': 'briefcase', 'Quality & Reports': 'shield-check', 'Master Setup': 'settings' };
-S.navOpen = (() => { try { return JSON.parse(localStorage.getItem('sq.navopen')) || {}; } catch (_) { return {}; } })();
+S.navOpen = {};   // after signing in every menu group is closed; only the group of the open page opens
 const navLink = i => `<a href="/${i[0]}" data-r="${i[0]}" title="${esc(i[1])}" ${i[5] ? 'class="sub"' : ''}>${ic(i[2])}<span class="lbl">${i[1]}</span>${i[4] ? `<span class="cnt ${i[4] === '!' ? 'hot' : ''}">${i[4]}</span>` : ''}</a>`;
 function navHTML() {
   return navFor().map(g => {
@@ -1349,7 +1349,7 @@ ACT.bnavGrp = (el, e) => {
 ACT.navGroup = el => {
   const grp = el.closest('.nav-group'), box = grp.querySelector('.nav-items');
   const open = !grp.classList.contains('open');
-  S.navOpen[el.dataset.g] = open; try { localStorage.setItem('sq.navopen', JSON.stringify(S.navOpen)); } catch (_) {}
+  S.navOpen[el.dataset.g] = open;
   el.setAttribute('aria-expanded', open);
   const still = PREF.motion === 'off' || matchMedia('(prefers-reduced-motion: reduce)').matches;
   if (box._end) box.removeEventListener('transitionend', box._end);
