@@ -91,7 +91,7 @@ workflowRouter.get('/workflow/summary', needs(...ANY, 'checks.assign', 'qc.revie
     [news] = await pool.query(`SELECT id, cand_id cand, handover_id handover, check_id \`check\`, target_act act, target_team team, action, to_stage toStage, note, by_name byName, at FROM wf_events WHERE id > ? AND COALESCE(by_user, 0) <> ? AND ${sql} ORDER BY id DESC LIMIT 5`, [after, me, ...p]);
   }
   res.set('Cache-Control', 'no-store');
-  res.json({ stages: STAGES, counts: ownOnly(A) ? mine : n, mine, returned: { ...ret, handovers: +h.n }, cases: await caseSummary(A, me, req.access.vteams), mails: await openMails(A), zips: A.has('workflow.mail') ? +(await pool.query("SELECT COUNT(*) n FROM wf_client_zips WHERE status = 'new'"))[0][0].n : 0, leadZips: A.has('workflow.assign') && !isVerifier(A, req.access.vteams) ? +(await pool.query("SELECT COUNT(*) n FROM wf_client_zips WHERE status = 'assigned'"))[0][0].n : 0, lastEvent: +mx.id, news });
+  res.json({ stages: STAGES, counts: ownOnly(A) ? mine : n, mine, returned: { ...ret, handovers: +h.n }, cases: await caseSummary(A, me, req.access.vteams), mails: await openMails(A), zips: A.has('workflow.mail') ? +(await pool.query("SELECT COUNT(*) n FROM wf_client_zips WHERE status = 'new'"))[0][0].n : 0, leadZips: A.has('workflow.assign') && !isVerifier(A, req.access.vteams) ? +(await pool.query("SELECT COUNT(*) n FROM wf_client_zips WHERE status = 'assigned' AND worker_id IS NULL"))[0][0].n : 0, myZips: A.has('workflow.collect') ? +(await pool.query("SELECT COUNT(*) n FROM wf_client_zips WHERE status = 'assigned' AND worker_id = ?", [me]))[0][0].n : 0, lastEvent: +mx.id, news });
 }));
 
 /* everything that was for me, newest first (bell) */
@@ -216,7 +216,11 @@ workflowRouter.post('/workflow/handovers/:id/:op', needs('workflow.mail', 'workf
 workflowRouter.post('/workflow/candidates', needs('workflow.mail', 'workflow.assign', 'workflow.collect'), wrap(async (req, res) => {
   const b = req.body || {}, A = await acts(req), batchId = txt(b.batch, 60) || null, share = b.share !== false;
   const crt = A.has('workflow.mail') || A.has('workflow.assign');
-  if (!batchId && !crt) fail(403, 'Data Entry creates candidates inside an allocated batch.');
+  /* from a client's ZIP file that is assigned to this person: the case is theirs at once, for data entry */
+  const [[Z]] = b.zip && !batchId ? await pool.query("SELECT client_code FROM wf_client_zips WHERE id = ? AND worker_id = ? AND status = 'assigned'", [+b.zip, req.user.id]) : [[]];
+  if (!batchId && !crt && !Z) fail(403, 'Data Entry creates candidates inside an allocated batch, or from a ZIP file assigned to them.');
+  if (Z && (txt(b.client, 60) !== Z.client_code || !b.docsAvailable)) fail(400, 'The client is not the one of the ZIP file.', { field: 'client' });
+  if (Z && !(Array.isArray(b.checks) && b.checks.length)) fail(409, 'This client has no checks set up yet. Ask the Team Lead or an administrator to assign the client’s checks in Client Master first.', { code: 'nochecks' });
   const out = await candidateLock(async c => {
     const cl = await clientOf(c, b.client); let assignee = null, tat = null, handover = null;
     if (batchId) {
@@ -229,9 +233,10 @@ workflowRouter.post('/workflow/candidates', needs('workflow.mail', 'workflow.ass
       if (!crt && u?.id !== req.user.id) fail(403, `${batchId} is allocated to ${B.assignedTo}.`);
       assignee = u || null; tat = B.tatDays;
     }
+    if (Z) assignee = { id: req.user.id, name: req.user.name };
     if (b.handover) { const [[h]] = await c.query('SELECT id, client_code FROM wf_handovers WHERE id = ?', [+b.handover]); if (!h) fail(404, 'The email was not found.'); if (h.client_code !== cl.code) fail(400, 'The client is not the one of the email.', { field: 'client' }); handover = h.id; }
     const made = await createRows(c, [{ fields: b.fields, checks: b.checks, req: b.req, docsAvailable: b.docsAvailable, dupReason: b.dupReason }],
-      { client: cl.code, clientName: cl.name, both: !batchId && !b.docsAvailable, batchId, tat, handover, source: batchId ? 'Batch' : handover ? 'Email' : 'CRT', channel: handover ? 'Email' : cleanChannel(b.channel), stage: assignee ? (b.docsAvailable ? 'entry' : 'docs') : share ? 'tl' : 'crt', assignee }, req.user);
+      { client: cl.code, clientName: cl.name, both: !batchId && !b.docsAvailable, batchId, tat, handover, source: batchId ? 'Batch' : Z ? 'BGV Portal' : handover ? 'Email' : 'CRT', channel: handover ? 'Email' : cleanChannel(b.channel), stage: assignee ? (b.docsAvailable ? 'entry' : 'docs') : share ? 'tl' : 'crt', assignee }, req.user);
     if (assignee) await refreshDocs(c, made[0].w, req.user);                      // no documents needed → straight to data entry
     const [[r]] = await c.query('SELECT doc FROM candidates WHERE rec_key = ?', [made[0].id]); made[0].doc = parse(r.doc);
     return made;

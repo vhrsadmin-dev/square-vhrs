@@ -52,7 +52,7 @@ const wfReq = checks => { const map = new Map(); checks.forEach(k => ncDocsOfCod
   if (window.SQ_BRIDGE) NAV.forEach(g => g.items.forEach(i => { if (typeof i[4] === 'number') i[4] = 0; }));   // the fixed sample counts on the menu
 }
 const wfBadges = () => { const c = (WF.sum || {}).counts, r = (WF.sum || {}).returned; if (!c) return;
-  const B = { 'wf-crt': (wfCan('mail') ? c.crt + (r.handovers || 0) + (WF.sum.zips || 0) : 0), 'wf-lead': wfCan('assign') ? c.tl + c.collected + (WF.sum.leadZips || 0) : 0, collection: WF.sum.mine.docs || 0, 'wf-mine': (WF.sum.mine.docs || 0) + (WF.sum.mine.entry || 0), ...csBadges() }; let ch = false;
+  const B = { 'wf-crt': (wfCan('mail') ? c.crt + (r.handovers || 0) + (WF.sum.zips || 0) : 0), 'wf-lead': wfCan('assign') ? c.tl + c.collected + (WF.sum.leadZips || 0) : 0, collection: WF.sum.mine.docs || 0, 'wf-mine': (WF.sum.mine.docs || 0) + (WF.sum.mine.entry || 0) + (WF.sum.myZips || 0), ...csBadges() }; let ch = false;
   NAV.forEach(g => g.items.forEach(i => { if (B[i[0]] != null && i[4] !== B[i[0]]) { i[4] = B[i[0]]; ch = true; } }));
   if (ch && $('#nav') && typeof navHTML === 'function') { $('#nav').innerHTML = navHTML(); navMark(); } };
 
@@ -61,7 +61,8 @@ async function wfPoll() {
   if (!wfLive() || isClient() || !(['mail', 'assign', 'collect', 'verify'].some(wfCan) || ['checks.assign', 'qc.review', 'reports.deliver', 'mails.oversee'].some(csCan))) return;
   try {
     const seen = WF.last || +localStorage.getItem('sq.wfSeen.v1') || 0;            // also what came in while the person was signed out
-    const s = await wfApi(`/summary?after=${seen}`); WF.last = s.lastEvent; WF.sum = s; wfBadges(); if (String(s.lastEvent) !== localStorage.getItem('sq.wfSeen.v1')) localStorage.setItem('sq.wfSeen.v1', String(s.lastEvent));
+    const s = await wfApi(`/summary?after=${seen}`); WF.last = s.lastEvent; const z0 = (WF.sum || {}).myZips || 0; WF.sum = s; wfBadges(); if (S.route === 'wf-mine' && z0 !== (s.myZips || 0) && !S.wfOpen && !S.czOpen && !$('.modal,.drawer')) rerender();     // the tab “ZIP files” comes and goes with them
+    if (String(s.lastEvent) !== localStorage.getItem('sq.wfSeen.v1')) localStorage.setItem('sq.wfSeen.v1', String(s.lastEvent));
     if (s.news.length) {
       s.news.slice().reverse().forEach(n => znCard({ key: `wf-${n.id}`, kind: 'wf', eyebrow: 'Candidate workflow', who: n.action, title: n.note || '', text: `by ${n.byName}`, at: wfWhen(n.at), desktopTitle: n.action, open: () => wfNewsOpen(n) }));
       WF.lists = {}; csStale(); deskStale(); if (((wfRoute(S.route) || ['dashboard', 'mail-check'].includes(S.route)) && !S.wfOpen || csRoute()) && !$('.modal,.drawer') && !(document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName))) rerender();
@@ -73,7 +74,7 @@ const wfPage = st => ({ crt: 'wf-crt', tl: 'wf-lead', docs: wfCan('assign') ? 'w
 /* a notice → the page where its work is */
 const wfNewsOpen = n => {
   closeAll(true);
-  if (/^ZIP file assigned to you/.test(n.action)) { S.czOpen = null; S.wfOpen = null; CZ.rows = null; S.tab.wflead = 'zips'; WF.lists = {}; go('wf-lead'); return; }
+  if (/^ZIP file (assigned to you|is with)/.test(n.action) || (/^Client ZIP file/.test(n.action) && !wfCan('mail'))) { const p = wfCan('assign') ? 'wf-lead' : 'wf-mine'; S.czOpen = null; S.wfOpen = null; CZ.rows = null; S.tab[p === 'wf-lead' ? 'wflead' : 'wfmine'] = 'zips'; WF.lists = {}; if (S.route === p) rerender(); else go(p); return; }
   if (/^You are the Team Lead/.test(n.action)) { location.assign('/dashboard'); return; }
   if (/^(Client )?ZIP file/.test(n.action)) { S.czOpen = null; S.wfOpen = null; CZ.rows = null; S.tab.wfcrt = 'zips'; WF.lists = {}; go('wf-crt'); return; }
   if (/^Client email/.test(n.action)) { deskStale(); go('mail-check'); return; }
@@ -282,14 +283,15 @@ ACT.wfAddGo = async el => {
   const ck = wfChecks(client, (CLIENT_CHECKS[client] || []).length ? $$('.wa-ck:checked').map(x => x.value) : []), btns = $$('.modal .m-f .btn'); btns.forEach(b => { b.disabled = true; });
   try {
     await wfFlush();
-    const r = await wfApi('/candidates', 'POST', { client, fields: { ...wfRead('wa_'), remarks: $('#wa_remarks').value }, checks: ck, req: wfReq(ck), docsAvailable: withDocs, channel: ($('#waVia') || {}).value || null, share: share && !files.length && !WF.zip, handover: +el.dataset.hand || null, dupReason: ($('#waWhy') || {}).value || '' });
+    const r = await wfApi('/candidates', 'POST', { client, fields: { ...wfRead('wa_'), remarks: $('#wa_remarks').value }, checks: ck, req: wfReq(ck), docsAvailable: withDocs, channel: ($('#waVia') || {}).value || null, share: share && !files.length && !WF.zip, zip: WF.zip ? WF.zip.id : null, handover: +el.dataset.hand || null, dupReason: ($('#waWhy') || {}).value || '' });
     wfTake(r.record); const id = r.record.k, name = esc(r.record.d.name); let failed = 0;
     /* the files first, then the case goes on: Data Entry never sees it without them */
     for (const [i, f] of files.entries()) { $('#waErr').textContent = `Uploading ${f.name} (${i + 1} of ${files.length})…`; try { await SQ_BRIDGE.api('/documents', { method: 'POST', body: { cand: id, check: 'doc:unsorted', name: f.name, type: f.type || 'application/zip', data: await deFileData(f) } }); } catch (e) { failed++; toast(`${esc(f.name)}: ${esc(e.message)}`, 'bad'); } }
     if (WF.zip) try { await wfApi(`/client-zips/${WF.zip.id}/to-case`, 'POST', { cand: id, files: WF.zip.files }); CZ.one = null; } catch (e) { failed++; toast(esc(e.message), 'bad'); }
-    if ((files.length || WF.zip) && share && !failed) await wfApi('/share', 'POST', { ids: [id] });
+    const own = WF.zip && r.record.d.wfStage === 'entry';             // added by the member who has the ZIP file
+    if ((files.length || WF.zip) && share && !failed && !own) await wfApi('/share', 'POST', { ids: [id] });
     closeAll(true); WF.hand = null; if (failed) { toast(`${name} is saved, but not shared: ${wfPl(failed, 'file')} could not be uploaded`, 'warn'); WF.lists = {}; wfGo(id, 'crt'); return; }
-    toast(`${name} added${WF.zip ? ', ready for a data entry batch' : share ? ' and shared with Data Entry' : ''}`); wfReload();
+    toast(`${name} added${own ? ' to your data entry' : WF.zip ? ', ready for a data entry batch' : share ? ' and shared with Data Entry' : ''}`); wfReload();
   } catch (e) {
     btns.forEach(b => { b.disabled = false; }); const b = e.body || {}, f = b.rows && b.rows[0];
     if (b.warns && b.warns[0]) { $('#waDup').innerHTML = wfDupHtml(b.warns[0], 'waWhy'); $('#waWhy').focus(); }

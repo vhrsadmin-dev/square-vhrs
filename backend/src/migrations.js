@@ -329,6 +329,12 @@ export const MIGRATIONS = [
     const [h] = await c.query('SHOW COLUMNS FROM wf_client_zips'), names = new Set(h.map(r => r.Field));
     for (const [n, d] of [['lead_id', "INT UNSIGNED NULL COMMENT 'Data Entry Team Lead'"], ['lead_name', 'VARCHAR(190) NULL'], ['assigned_by', 'INT UNSIGNED NULL'], ['assigned_name', 'VARCHAR(190) NULL'], ['assigned_at', 'DATETIME NULL'], ['lead_note', 'VARCHAR(1000) NULL']]) if (!names.has(n)) await c.query(`ALTER TABLE wf_client_zips ADD COLUMN ${n} ${d}`);
   }],
+
+  ['2026-12-30-07-zip-to-data-entry', async c => {
+    /* a client's ZIP file can also be given to one person of the Data Entry team, by CRT or by the Team Lead */
+    const [h] = await c.query('SHOW COLUMNS FROM wf_client_zips'), names = new Set(h.map(r => r.Field));
+    for (const [n, d] of [['worker_id', "INT UNSIGNED NULL COMMENT 'Data Entry member who puts the documents into cases'"], ['worker_name', 'VARCHAR(190) NULL'], ['worker_by', 'INT UNSIGNED NULL'], ['worker_by_name', 'VARCHAR(190) NULL'], ['worker_at', 'DATETIME NULL'], ['worker_note', 'VARCHAR(1000) NULL']]) if (!names.has(n)) await c.query(`ALTER TABLE wf_client_zips ADD COLUMN ${n} ${d}`);
+  }],
 ];
 
 /** the first Super Admin and the permission tables need these; `conn` allows several statements */

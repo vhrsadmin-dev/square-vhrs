@@ -69,6 +69,7 @@ export async function workloads(c = pool) {
   const [a] = await c.query("SELECT assigned_to id, stage, COUNT(*) n FROM wf_candidates WHERE stage IN ('docs','entry') GROUP BY assigned_to, stage"); a.forEach(r => add(r.id, r.stage, +r.n));
   const [b] = await c.query("SELECT assigned_to id, team, cat, COUNT(*) n FROM wf_checks WHERE stage <> 'done' GROUP BY assigned_to, team, cat");
   b.forEach(r => add(r.id, r.team === 'checks' ? (['Criminal', 'Identity'].includes(r.cat) ? 'criminal' : 'misc') : r.team === 'address' && r.cat !== 'Address' ? 'misc' : r.team, +r.n));
+  const [z] = await c.query("SELECT worker_id id, COUNT(*) n FROM wf_client_zips WHERE status = 'assigned' AND worker_id IS NOT NULL GROUP BY worker_id").catch(e => { if (['ER_NO_SUCH_TABLE', 'ER_BAD_FIELD_ERROR'].includes(e.code)) return [[]]; throw e; }); z.forEach(r => add(r.id, 'zip', +r.n));      // an older step of the database update is running
   return M;
 }
 
