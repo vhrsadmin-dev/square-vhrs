@@ -57,7 +57,7 @@ checkFormsPanel = function (c) {
       ${ic('scan-text')}<div><b>Upload a document to fill this form</b><span class="faint small">Drop a file here or click to choose · image or PDF, up to 10 MB · ${esc(deDocHint(cur))}</span></div></label>
     <div id="deDocs" class="de-list"><div class="faint small">Loading documents…</div></div></div>`;
   AFTER.push(() => deLoadDocs(c.id, cur));
-  const right = card(esc(label), `<div id="cformBody">${docs}<div class="u-mt-14px">${basic}</div>${secs}</div>`, { sub: 'Data entry form', act: saved ? tchip('Saved', 'ok') : '', foot: `<div class="row between" style="width:100%"><span class="faint tiny">Fields filled from a document are outlined until you save.</span><div class="row tight">${btn('Clear', { c: 'ghost', act: 'cformClear' })}${btn('Save & continue', { c: 'primary', ic: 'check', act: 'cformSave' })}</div></div>` });
+  const right = card(esc(label), `<div id="cformBody">${cdFill(CANDS.find(x => x.id === S.cand), S.tab.cform)}${docs}<div class="u-mt-14px">${basic}</div>${secs}</div>`, { sub: 'Data entry form', act: saved ? tchip('Saved', 'ok') : '', foot: `<div class="row between" style="width:100%"><span class="faint tiny">Fields filled from a document are outlined until you save.</span><div class="row tight">${btn('Clear', { c: 'ghost', act: 'cformClear' })}${btn('Save & continue', { c: 'primary', ic: 'check', act: 'cformSave' })}</div></div>` });
   return `<div class="grid g-side">${left}<div>${right}</div></div>`;
 };
 

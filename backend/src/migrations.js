@@ -211,7 +211,7 @@ export const MIGRATIONS = [
       PRIMARY KEY (id), UNIQUE KEY uq_wm_reply (check_id, mail_pk), KEY ix_wm_check (check_id), CONSTRAINT fk_wm_check FOREIGN KEY (check_id) REFERENCES wf_checks (id) ON DELETE CASCADE) ${T}`);
     await createTable(c, `CREATE TABLE IF NOT EXISTS wf_queries (
       id INT UNSIGNED NOT NULL AUTO_INCREMENT, cand_id VARCHAR(60) NOT NULL, check_id VARCHAR(60) NULL, kind VARCHAR(14) NOT NULL COMMENT 'Insufficiency · Suggestion', team VARCHAR(20) NULL, body TEXT NOT NULL,
-      status VARCHAR(10) NOT NULL DEFAULT 'lead' COMMENT 'lead · crt · client · cleared · closed', raised_by INT UNSIGNED NOT NULL, raised_name VARCHAR(190) NOT NULL, raised_at DATETIME NOT NULL,
+      status VARCHAR(10) NOT NULL DEFAULT 'lead' COMMENT 'lead · crt · client · review · cleared · closed', raised_by INT UNSIGNED NOT NULL, raised_name VARCHAR(190) NOT NULL, raised_at DATETIME NOT NULL,
       lead_note TEXT NULL, forwarded_by INT UNSIGNED NULL, forwarded_name VARCHAR(190) NULL, forwarded_at DATETIME NULL, crt_id INT UNSIGNED NULL, crt_name VARCHAR(190) NULL, mailed_to VARCHAR(500) NULL, mailed_at DATETIME NULL,
       answer TEXT NULL, answered_by INT UNSIGNED NULL, answered_name VARCHAR(190) NULL, answered_at DATETIME NULL, closed_name VARCHAR(190) NULL, closed_at DATETIME NULL,
       PRIMARY KEY (id), KEY ix_wq_status (status), KEY ix_wq_cand (cand_id), CONSTRAINT fk_wq_cand FOREIGN KEY (cand_id) REFERENCES wf_candidates (cand_id) ON DELETE CASCADE) ${T}`);
@@ -334,6 +334,36 @@ export const MIGRATIONS = [
     /* a client's ZIP file can also be given to one person of the Data Entry team, by CRT or by the Team Lead */
     const [h] = await c.query('SHOW COLUMNS FROM wf_client_zips'), names = new Set(h.map(r => r.Field));
     for (const [n, d] of [['worker_id', "INT UNSIGNED NULL COMMENT 'Data Entry member who puts the documents into cases'"], ['worker_name', 'VARCHAR(190) NULL'], ['worker_by', 'INT UNSIGNED NULL'], ['worker_by_name', 'VARCHAR(190) NULL'], ['worker_at', 'DATETIME NULL'], ['worker_note', 'VARCHAR(1000) NULL']]) if (!names.has(n)) await c.query(`ALTER TABLE wf_client_zips ADD COLUMN ${n} ${d}`);
+  }],
+
+  ['2026-12-31-01-client-self-service', async c => {
+    /* client self-service: case summary, re-initiation, stop check, interim report, invitations, answers to insufficiencies, invoices, notices, activity log */
+    const add = async (t, cols) => { const [h] = await c.query(`SHOW COLUMNS FROM ${t}`), have = new Set(h.map(r => r.Field)); for (const [n, d] of cols) if (!have.has(n)) await c.query(`ALTER TABLE ${t} ADD COLUMN ${n} ${d}`); };
+    await add('wf_candidates', [['stop_from', "VARCHAR(12) NULL COMMENT 'stage before the case was stopped'"], ['stop_ask', 'DATETIME NULL COMMENT \'the client asked to stop the case\''], ['stop_reason', 'VARCHAR(1000) NULL'], ['stop_by', 'VARCHAR(190) NULL'], ['stop_at', 'DATETIME NULL'], ['interim_at', "DATETIME NULL COMMENT 'last interim report'"], ['reinit_at', "DATETIME NULL COMMENT 'last re-initiation: the days count from here'"]]);
+    await add('wf_reports', [['kind', "VARCHAR(8) NOT NULL DEFAULT 'final' COMMENT 'final · interim'"], ['result', 'VARCHAR(20) NULL']]);
+    await c.query("UPDATE wf_reports r JOIN wf_candidates w ON w.cand_id = r.cand_id SET r.result = w.result WHERE r.result IS NULL AND r.kind = 'final'");
+    await add('wf_queries', [['need_docs', "VARCHAR(500) NULL COMMENT 'documents the client should send'"], ['portal_at', "DATETIME NULL COMMENT 'shown in the client login'"], ['client_text', 'TEXT NULL'], ['client_id', 'INT UNSIGNED NULL'], ['client_name', 'VARCHAR(190) NULL'], ['client_at', 'DATETIME NULL'], ['reject_note', "TEXT NULL COMMENT 'why CRT sent the answer back to the client'"]]);
+    await c.query("UPDATE wf_queries SET portal_at = mailed_at WHERE portal_at IS NULL AND mailed_at IS NOT NULL AND status = 'client'");
+    await add('wf_client_settings', [['month_limit', "INT UNSIGNED NULL COMMENT 'cases per month in the client login; empty = no limit'"], ['portal_mail', 'TINYINT(1) NOT NULL DEFAULT 1']]);
+    await c.query(`CREATE TABLE IF NOT EXISTS wf_reinits (id INT UNSIGNED NOT NULL AUTO_INCREMENT, cand_id VARCHAR(60) NOT NULL, client_code VARCHAR(60) NOT NULL, reason VARCHAR(1000) NOT NULL, status VARCHAR(10) NOT NULL DEFAULT 'pending' COMMENT 'pending · progress · done · declined',
+      asked_by INT UNSIGNED NULL, asked_name VARCHAR(190) NULL, asked_at DATETIME NOT NULL, started_name VARCHAR(190) NULL, started_at DATETIME NULL, checks VARCHAR(2000) NULL, done_at DATETIME NULL, result VARCHAR(20) NULL, note VARCHAR(1000) NULL, PRIMARY KEY (id), KEY ix_ri_cand (cand_id), KEY ix_ri_client (client_code, status)) ${T}`);
+    await c.query(`CREATE TABLE IF NOT EXISTS cand_invites (cand_id VARCHAR(60) NOT NULL, link_id INT UNSIGNED NULL, client_code VARCHAR(60) NOT NULL, by_user INT UNSIGNED NULL, by_name VARCHAR(190) NULL, created_at DATETIME NOT NULL,
+      mail_state VARCHAR(8) NOT NULL DEFAULT 'wait' COMMENT 'wait · sent · failed', mail_error VARCHAR(500) NULL, sent_at DATETIME NULL, sent_n INT NOT NULL DEFAULT 0, data MEDIUMTEXT NULL COMMENT 'what the candidate typed', saved_at DATETIME NULL, submitted_at DATETIME NULL, PRIMARY KEY (cand_id), KEY ix_ci_client (client_code), KEY ix_ci_mail (mail_state)) ${T}`);
+    await c.query(`CREATE TABLE IF NOT EXISTS portal_notices (id INT UNSIGNED NOT NULL AUTO_INCREMENT, client_code VARCHAR(60) NOT NULL, cand_id VARCHAR(60) NULL, user_id INT UNSIGNED NULL, title VARCHAR(160) NOT NULL, body TEXT NULL, page VARCHAR(40) NOT NULL, admin_only TINYINT(1) NOT NULL DEFAULT 0,
+      mail_state VARCHAR(8) NOT NULL DEFAULT 'none' COMMENT 'none · wait · sent · failed', mail_try INT NOT NULL DEFAULT 0, mail_next DATETIME NULL, mail_error VARCHAR(500) NULL, at DATETIME NOT NULL, PRIMARY KEY (id), KEY ix_pn_client (client_code, id), KEY ix_pn_mail (mail_state)) ${T}`);
+    await c.query(`CREATE TABLE IF NOT EXISTS portal_seen (user_id INT UNSIGNED NOT NULL, last_id INT UNSIGNED NOT NULL DEFAULT 0, PRIMARY KEY (user_id)) ${T}`);
+    await c.query(`CREATE TABLE IF NOT EXISTS client_invoices (id INT UNSIGNED NOT NULL AUTO_INCREMENT, no VARCHAR(60) NOT NULL, client_code VARCHAR(60) NOT NULL, client_name VARCHAR(255) NULL, year SMALLINT UNSIGNED NOT NULL, month TINYINT UNSIGNED NOT NULL, date DATE NOT NULL,
+      amount DECIMAL(14,2) NOT NULL, gst DECIMAL(14,2) NOT NULL DEFAULT 0, total DECIMAL(14,2) NOT NULL, status VARCHAR(8) NOT NULL DEFAULT 'Pending' COMMENT 'Pending · Paid', received DECIMAL(14,2) NOT NULL DEFAULT 0, received_on DATE NULL, reference VARCHAR(190) NULL, pay_name VARCHAR(190) NULL, pay_at DATETIME NULL,
+      note VARCHAR(1000) NULL, created_name VARCHAR(190) NULL, created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL, PRIMARY KEY (id), UNIQUE KEY uq_inv_no (no), KEY ix_inv_client (client_code, year, month)) ${T}`);
+    await c.query(`CREATE TABLE IF NOT EXISTS client_invoice_files (invoice_id INT UNSIGNED NOT NULL, kind VARCHAR(8) NOT NULL COMMENT 'invoice · annexure', name VARCHAR(255) NOT NULL, type VARCHAR(120) NOT NULL, content MEDIUMBLOB NOT NULL, PRIMARY KEY (invoice_id, kind)) ${T}`);
+    await c.query(`CREATE TABLE IF NOT EXISTS activity_log (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, at DATETIME NOT NULL, user_id INT UNSIGNED NULL, user_name VARCHAR(190) NOT NULL, role_id VARCHAR(40) NULL, client_code VARCHAR(60) NULL, action VARCHAR(190) NOT NULL, detail VARCHAR(500) NULL, ip VARCHAR(45) NULL, PRIMARY KEY (id), KEY ix_al_user (user_id, id), KEY ix_al_client (client_code, id), KEY ix_al_at (at)) ${T}`);
+    /* permissions: invoices for CRT, management and a new role Accounts; the activity log for whoever manages users or oversees the unit */
+    const [rows] = await c.query('SELECT id, name, base, pages, actions FROM rbac_roles');
+    for (const r of rows) { const p = j(r.pages) || [], a = j(r.actions) || [], n0 = JSON.stringify([p, a]);
+      if (['superadmin', 'manager', 'crt'].includes(r.base)) { if (!a.includes('invoices.manage')) a.push('invoices.manage'); if (!p.includes('invoices')) p.push('invoices'); }
+      if ((a.includes('users.manage') || a.includes('mails.oversee')) && !p.includes('activity-log')) p.push('activity-log');
+      if (JSON.stringify([p, a]) !== n0) await c.query('UPDATE rbac_roles SET pages = ?, actions = ? WHERE id = ?', [JSON.stringify(p), JSON.stringify(a), r.id]); }
+    if (!rows.some(r => /^accounts/i.test(r.name))) await c.query('INSERT IGNORE INTO rbac_roles (id, name, base, description, pages, actions, sort) VALUES (?,?,?,?,?,?,?)', ['accounts', 'Accounts', 'crt', 'Client invoices and payments.', JSON.stringify(['dashboard', 'inbox', 'invoices']), JSON.stringify(['invoices.manage']), 75]);
   }],
 ];
 

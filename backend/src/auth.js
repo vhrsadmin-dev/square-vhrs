@@ -83,7 +83,7 @@ authRouter.post('/login', async (req, res) => {
   }
   await pool.query('UPDATE app_users SET failed_logins = 0, locked_until = NULL, last_login_at = UTC_TIMESTAMP() WHERE id = ?', [u.id]);
   res.cookie(COOKIE, jwt.sign({ uid: u.id }, config.jwtSecret, { expiresIn: `${config.sessionHours}h` }), cookieOpts());
-  res.json({ user: publicUser(u) });
+  res.locals.actor = u; res.json({ user: publicUser(u) });
 });
 
 authRouter.post('/logout', (req, res) => { res.clearCookie(COOKIE, { path: '/', sameSite: config.cookieSameSite, secure: config.cookieSecure || config.cookieSameSite === 'none' }); res.json({ ok: true }); });

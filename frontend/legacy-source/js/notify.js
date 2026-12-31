@@ -204,7 +204,7 @@ ACT.ntOpenCase = el => {
 };
 
 /* ---------- bell ---------- */
-const ntSys = () => isClient() ? [] : NOTIFS.filter(n => allowed(n.go)).map(n => ({ ...n, unread: n.unread && !((NT || ntLoad()).sys[S.role] || []).includes(n.t) }));
+const ntSys = () => isClient() ? (window.sqClientNews ? sqClientNews() : []) : NOTIFS.filter(n => allowed(n.go)).map(n => ({ ...n, unread: n.unread && !((NT || ntLoad()).sys[S.role] || []).includes(n.t) }));
 const ntUnread = () => ntMine().filter(e => !ntMe(e).rd).length;
 const ntCount = () => ntUnread() + ntSys().filter(n => n.unread).length + (isClient() ? 0 : cstApprNotifs().length);
 const ntBell = () => { const n = ntCount(); return n ? `<span class="nt-n" aria-label="${n} unread">${n > 99 ? '99+' : n}</span>` : ''; };
@@ -217,17 +217,17 @@ function ntBody() {
   const f = S.ntF || 'All', un = f === 'Unread', mine = ntMine().filter(e => !un || !ntMe(e).rd), sys = ntSys().filter(n => !un || n.unread);
   const tabsL = isClient() ? ['All', 'Unread'] : ['All', 'Unread', 'Case activity', 'System'];
   const rowE = e => { const v = ntView(e), rd = ntMe(e).rd; return `<div class="nt-li ${rd ? '' : 'un'}"><button type="button" class="nt-li-b" data-act="ntOpenCase" data-id="${e.id}">${ntIcon(v.t, 'sm')}<span><b>${esc(v.title)}</b><small>${esc([v.name, v.check, isClient() ? '' : v.client].filter(Boolean).join(' · '))}</small></span><time>${ntAgo(e.at)}</time></button><button type="button" class="ibtn" data-act="ntTogRead" data-id="${e.id}" title="${rd ? 'Mark as unread' : 'Mark as read'}" aria-label="${rd ? 'Mark as unread' : 'Mark as read'}">${ic(rd ? 'mail' : 'mail-open', 'sm')}</button></div>`; };
-  const rowS = n => `<div class="nt-li ${n.unread ? 'un' : ''}"><button type="button" class="nt-li-b" data-act="ntSysGo" data-t="${esc(n.t)}" data-r="${n.go}"><span class="nt-ic sm ${n.tone}">${ic(n.ic)}</span><span><b>${esc(n.t)}</b><small>${esc(n.s)}</small></span><time>${n.time}</time></button></div>`;
-  const A = f === 'System' ? '' : mine.map(rowE).join(''), B = f === 'Case activity' || isClient() ? '' : sys.map(rowS).join(''), ap = f === 'Case activity' || isClient() ? '' : cstApprNotifHTML();
+  const rowS = n => `<div class="nt-li ${n.unread ? 'un' : ''}"><button type="button" class="nt-li-b" ${n.id ? `data-c="${esc(n.cand || '')}"` : ''} data-act="${n.id ? 'clNews' : 'ntSysGo'}" data-t="${esc(n.t)}" data-r="${n.go}"><span class="nt-ic sm ${n.tone}">${ic(n.ic)}</span><span><b>${esc(n.t)}</b><small>${esc(n.s)}</small></span><time>${n.time}</time></button></div>`;
+  const A = f === 'System' ? '' : mine.map(rowE).join(''), B = f === 'Case activity' ? '' : sys.map(rowS).join(''), ap = f === 'Case activity' || isClient() ? '' : cstApprNotifHTML();
   return `<div class="pill-tabs u-mb-3">${tabsL.map(x => `<button type="button" class="${f === x ? 'on' : ''}" data-act="ntF" data-v="${x}">${x}</button>`).join('')}</div>
-   <div class="nt-list">${ap ? `<div class="list">${ap}</div>` : ''}${A && B ? '<h3>Case activity</h3>' : ''}${A}${A && B ? '<h3>System</h3>' : ''}${B}${A || B || ap ? '' : empty(un ? 'All caught up' : 'No notifications', un ? 'You have no unread notifications.' : 'Case updates meant for you appear here.', 'bell')}</div>`;
+   <div class="nt-list">${ap ? `<div class="list">${ap}</div>` : ''}${A && B && !isClient() ? '<h3>Case activity</h3>' : ''}${A}${A && B && !isClient() ? '<h3>System</h3>' : ''}${B}${A || B || ap ? '' : empty(un ? 'All caught up' : 'No notifications', un ? 'You have no unread notifications.' : 'Case updates meant for you appear here.', 'bell')}</div>`;
 }
 ACT.notifs = () => drawer('Notifications', ntBody(), { id: 'ntDrawer', sub: isClient() ? 'Updates on your candidates' : 'Case activity, escalations and approvals', foot: `${['superadmin', 'manager'].includes(S.role) ? '<button class="btn" data-act="go" data-r="notification-rules">Notification rules</button>' : ''}<button class="btn primary" data-act="ntReadAll">Mark all as read</button>` });
 ACT.ntF = el => { S.ntF = el.dataset.v; ntSync(); };
 ACT.ntTogRead = el => { const e = ntAll().find(x => x.id === el.dataset.id); if (e) { if (ntMe(e).rd) ntEdit(s => { const r = ntMe(s.ev.find(x => x.id === e.id)); r.rd = null; r.ds = r.ds || emNow(); }), ntSync(); else ntMark([e.id], 'rd'); } };
 const ntSysRead = L => ntEdit(s => { s.sys[S.role] = [...new Set([...(s.sys[S.role] || []), ...L])]; });
 ACT.ntSysGo = el => { ntSysRead([el.dataset.t]); ntSync(); closeAll(true); go(el.dataset.r); };
-ACT.ntReadAll = () => { ntSysRead(NOTIFS.map(n => n.t)); ntMark(ntMine().filter(e => !ntMe(e).rd).map(e => e.id), 'rd'); };
+ACT.ntReadAll = () => { if (isClient() && window.sqClientRead) sqClientRead(); ntSysRead(NOTIFS.map(n => n.t)); ntMark(ntMine().filter(e => !ntMe(e).rd).map(e => e.id), 'rd'); };
 
 /* who was notified, with a shortcut to look at it as that person (demo) */
 const ntState = r => r.rd ? ['Read', 'ok'] : r.ds ? ['Dismissed', 'pause'] : ['Unread', 'warn'];

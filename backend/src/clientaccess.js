@@ -4,12 +4,12 @@
  */
 export const isClient = u => /^client/.test(u?.role_id || '');
 
-const OPEN = [/^GET \/(bootstrap|rbac\/me|candidates|candidates\/[^/]+|batches|clients|summary|portal\/cases|portal\/zips)$/, /^PUT \/portal\/zips\/\d+\/parts\/\d+$/, /^POST \/(sync|portal\/cases|portal\/cases\/bulk|portal\/cases\/[^/]+\/files|portal\/zips|portal\/zips\/\d+\/finish)$/];
+const OPEN = [/^GET \/(bootstrap|rbac\/me|candidates|candidates\/[^/]+|batches|clients|summary|portal\/cases|portal\/zips|portal\/(summary|updates|queries|reports|invoices|users|activity|limits)|portal\/cases\/[^/]+|portal\/reports\/\d+\/file|portal\/invoices\/\d+\/(invoice|annexure))$/, /^PUT \/portal\/zips\/\d+\/parts\/\d+$/, /^POST \/(sync|portal\/cases|portal\/cases\/bulk|portal\/cases\/[^/]+\/files|portal\/zips|portal\/zips\/\d+\/finish|portal\/cases\/[^/]+\/(stop|reinitiate)|portal\/queries\/\d+\/answer|portal\/invites|portal\/invites\/[^/]+\/resend|portal\/notices\/read)$/];
 /** middleware, after requireAuth: a client account reaches nothing outside this list */
 export const clientGate = (req, res, next) => (!isClient(req.user) || OPEN.some(r => r.test(`${req.method} ${req.path.replace(/\/$/, '')}`)) ? next() : res.status(403).json({ error: 'This is for Voltech staff.', code: 'forbidden' }));
 
 /* notes for our own team on a candidate record */
-const INTERNAL = ['dupNote', 'by', 'de', 'exec', 'remarks', 'docCol'];
+const INTERNAL = ['dupNote', 'by', 'de', 'exec', 'remarks', 'docCol', 'self'];
 export const clientRecord = d => { const x = { ...d }; INTERNAL.forEach(k => delete x[k]); return x; };
 
 /** Client Admin: null (all cases of the organisation) · Client User: Set of the cases this person added */

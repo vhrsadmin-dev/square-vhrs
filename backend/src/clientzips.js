@@ -5,11 +5,11 @@
 import zlib from 'node:zlib';
 import { pool } from './db.js';
 import { fail } from './workflow.js';
-import { kindOf, FILE_MAX } from './docfiles.js';
+import { typeOf, FILE_MAX } from './docfiles.js';
 
 export const PART = 4 * 1048576, BULK_MAX = 300 * 1048576;
-const MAX_FILES = 5000, TYPE = { pdf: 'application/pdf', jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', bmp: 'image/bmp', tif: 'image/tiff' };
-const OK = /\.(pdf|png|jpe?g|webp|bmp|tiff?)$/i;
+const MAX_FILES = 5000;
+const OK = /\.(pdf|png|jpe?g|webp|bmp|tiff?|docx?|xlsx?)$/i;
 
 /** bytes [from, to) of a stored ZIP */
 async function range(id, from, to) {
@@ -30,7 +30,7 @@ export async function listZip(id, size) {
     const flag = D.readUInt16LE(p + 8), how = D.readUInt16LE(p + 10), pack = D.readUInt32LE(p + 20), full = D.readUInt32LE(p + 24), nl = D.readUInt16LE(p + 28), at = D.readUInt32LE(p + 42), path = D.subarray(p + 46, p + 46 + nl).toString('utf8').replace(/\\/g, '/').replace(/[\0\r\n]/g, ''); p += 46 + nl + D.readUInt16LE(p + 30) + D.readUInt16LE(p + 32);
     const name = path.split('/').pop(); if (!name || /(^|\/)(__MACOSX\/|\.)/.test(path)) continue;
     if (flag & 1) fail(400, 'This ZIP file has a password. Send it without a password.');
-    out.push({ path: path.slice(0, 500), name: name.slice(-200), dir: path.split('/').slice(0, -1).join('/').slice(0, 400), size: full, len: pack, at, how, no: ![0, 8].includes(how) ? 'can’t be read' : full > FILE_MAX ? 'larger than 10 MB' : !OK.test(name) ? 'not a PDF or image' : '' });
+    out.push({ path: path.slice(0, 500), name: name.slice(-200), dir: path.split('/').slice(0, -1).join('/').slice(0, 400), size: full, len: pack, at, how, no: ![0, 8].includes(how) ? 'can’t be read' : full > FILE_MAX ? 'larger than 10 MB' : !OK.test(name) ? 'not a document' : '' });
   }
   if (!out.length) fail(400, 'The ZIP file is empty.');
   return out;
@@ -41,5 +41,5 @@ export async function zipFile(id, f) {
   const h = await range(id, f.at, f.at + 30); if (h.readUInt32LE(0) !== 0x04034b50) fail(400, `${f.name} is damaged.`);
   const s = f.at + 30 + h.readUInt16LE(26) + h.readUInt16LE(28); let buf = f.len ? await range(id, s, s + f.len) : Buffer.alloc(0);
   if (f.how === 8) try { buf = zlib.inflateRawSync(buf, { maxOutputLength: 40 * 1048576 }); } catch { fail(400, `${f.name} is damaged.`); }
-  return { name: f.name, type: TYPE[kindOf(buf)] || '', buf };
+  return { name: f.name, type: typeOf(buf, f.name), buf };
 }

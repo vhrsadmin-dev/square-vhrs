@@ -8,6 +8,7 @@
  *   entry     assigned to a Data Entry member for data entry
  *   verify    data entry submitted · every check is with its verification team (wf_checks, src/casework.js)
  *   qc        every check is completed · quality control
+ *   stop      the client stopped the case (Stop Check); CRT can resume it. A completed case can be re-initiated (src/caseflow.js)
  *   done      QC cleared it · the report is in the CRT's completed list
  *
  * The candidate record itself stays in the candidates table (doc), where every other screen reads it. wf_candidates holds the
@@ -18,9 +19,9 @@ import { pool, tx } from './db.js';
 import { tracks, dueDates, entryStarted } from './allocation.js';
 import { rulesFor, groupOf, docState } from './docrules.js';
 
-export const STAGES = { crt: 'With CRT', tl: 'With Team Lead', docs: 'Document collection', collected: 'Ready for batch', entry: 'Data entry', verify: 'In verification', qc: 'Quality control', done: 'Completed' };
+export const STAGES = { crt: 'With CRT', tl: 'With Team Lead', docs: 'Document collection', collected: 'Ready for batch', entry: 'Data entry', verify: 'In verification', qc: 'Quality control', done: 'Completed', stop: 'Stopped' };
 /* stage → what the other screens show on the candidate record */
-const RECORD = { crt: ['Not Started', 'Documents'], tl: ['Not Started', 'Documents'], docs: ['Pending Documents', 'Documents'], collected: ['Documents Received', 'Documents'], entry: ['Documents Received', 'Documents'], verify: ['Under Verification', 'Verification'], qc: ['QC Pending', 'QC'], done: ['Closed', 'Terminal'] };
+const RECORD = { crt: ['Not Started', 'Documents'], tl: ['Not Started', 'Documents'], docs: ['Pending Documents', 'Documents'], collected: ['Documents Received', 'Documents'], entry: ['Documents Received', 'Documents'], verify: ['Under Verification', 'Verification'], qc: ['QC Pending', 'QC'], done: ['Closed', 'Terminal'], stop: ['Closed', 'Terminal'] };
 
 export const parse = v => { try { return JSON.parse(v); } catch { return null; } };
 export const nowSql = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
@@ -188,13 +189,14 @@ export async function filesChanged(candId, checkKey, user, action, fileName) {
     if (w.stage === 'entry') await entryStarted(c, candId);
     await refreshDocs(c, w, user);
     /* a document that was still open when the case went on: tell the people who verify it */
-    if (!user && w.stage === 'verify') { const [K] = await c.query("SELECT DISTINCT assigned_to id FROM wf_checks WHERE cand_id = ? AND stage <> 'done' AND assigned_to IS NOT NULL", [candId]); for (const k of K) await event(c, { cand: candId, action: 'The candidate sent another document', note: `${w.name} · ${d ? d.doc_name : fileName}`, target: k.id }); }
+    if (!user && w.stage === 'verify') { const [K] = await c.query("SELECT DISTINCT assigned_to id FROM wf_checks WHERE cand_id = ? AND stage NOT IN ('done','stopped') AND assigned_to IS NOT NULL", [candId]); for (const k of K) await event(c, { cand: candId, action: 'The candidate sent another document', note: `${w.name} · ${d ? d.doc_name : fileName}`, target: k.id }); }
   });
 }
 /** may this person change this candidate's files now? → error text or null */
 export async function fileGuard(candId, user, acts) {
   const [[w]] = await pool.query('SELECT stage, assigned_to, assigned_name, docs_available, collected_by FROM wf_candidates WHERE cand_id = ?', [candId]);
   if (!w) return null;
+  if (w.stage === 'stop') return 'This case is stopped.';
   if (w.stage === 'qc' || w.stage === 'done') return 'The checks of this candidate are completed. The documents can’t be changed any more.';
   if (w.stage === 'verify') return acts.has('checks.assign') ? null : 'This candidate is being verified. Ask the verification Team Lead if a document must change.';
   if (acts.has('workflow.assign')) return null;

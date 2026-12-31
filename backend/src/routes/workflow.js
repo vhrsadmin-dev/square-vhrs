@@ -10,6 +10,7 @@ import { createLink, latestLink, linkUrl, publicLinkView } from './uploadlinks.j
 import { sendLinkMail } from '../followups.js';
 import { zip } from '../report.js';
 import { UNSORTED, unpack, store } from '../docfiles.js';
+import { inviteState } from '../caseflow.js';
 import { RULES, groupOf } from '../docrules.js';
 import { noteHandover, hashOf } from '../mailwatch.js';
 
@@ -91,7 +92,7 @@ workflowRouter.get('/workflow/summary', needs(...ANY, 'checks.assign', 'qc.revie
     [news] = await pool.query(`SELECT id, cand_id cand, handover_id handover, check_id \`check\`, target_act act, target_team team, action, to_stage toStage, note, by_name byName, at FROM wf_events WHERE id > ? AND COALESCE(by_user, 0) <> ? AND ${sql} ORDER BY id DESC LIMIT 5`, [after, me, ...p]);
   }
   res.set('Cache-Control', 'no-store');
-  res.json({ stages: STAGES, counts: ownOnly(A) ? mine : n, mine, returned: { ...ret, handovers: +h.n }, cases: await caseSummary(A, me, req.access.vteams), mails: await openMails(A), zips: A.has('workflow.mail') ? +(await pool.query("SELECT COUNT(*) n FROM wf_client_zips WHERE status = 'new'"))[0][0].n : 0, leadZips: A.has('workflow.assign') && !isVerifier(A, req.access.vteams) ? +(await pool.query("SELECT COUNT(*) n FROM wf_client_zips WHERE status = 'assigned' AND worker_id IS NULL"))[0][0].n : 0, myZips: A.has('workflow.collect') ? +(await pool.query("SELECT COUNT(*) n FROM wf_client_zips WHERE status = 'assigned' AND worker_id = ?", [me]))[0][0].n : 0, lastEvent: +mx.id, news });
+  res.json({ stages: STAGES, counts: ownOnly(A) ? mine : n, mine, returned: { ...ret, handovers: +h.n }, cases: await caseSummary(A, me, req.access.vteams), mails: await openMails(A), zips: A.has('workflow.mail') ? +(await pool.query("SELECT COUNT(*) n FROM wf_client_zips WHERE status = 'new'"))[0][0].n : 0, requests: A.has('workflow.mail') ? +(await pool.query("SELECT (SELECT COUNT(*) FROM wf_reinits WHERE status = 'pending') + (SELECT COUNT(*) FROM wf_candidates WHERE stop_ask IS NOT NULL AND stage NOT IN ('stop','done')) n"))[0][0].n : 0, leadZips: A.has('workflow.assign') && !isVerifier(A, req.access.vteams) ? +(await pool.query("SELECT COUNT(*) n FROM wf_client_zips WHERE status = 'assigned' AND worker_id IS NULL"))[0][0].n : 0, myZips: A.has('workflow.collect') ? +(await pool.query("SELECT COUNT(*) n FROM wf_client_zips WHERE status = 'assigned' AND worker_id = ?", [me]))[0][0].n : 0, lastEvent: +mx.id, news });
 }));
 
 /* everything that was for me, newest first (bell) */
@@ -278,8 +279,11 @@ workflowRouter.get('/workflow/candidates/:id', needsOrDesk(...ANY), wrap(async (
   const [T] = await pool.query('SELECT id, name FROM wf_tasks WHERE id IN (?, ?)', [w.task_id || 0, w.entry_task_id || 0]), tn = i => (T.find(t => t.id === i) || {}).name || '';
   const [queries] = await pool.query('SELECT id, check_id checkId, kind, body, status, raised_name raisedBy, raised_at raisedAt, answer FROM wf_queries WHERE cand_id = ? ORDER BY id DESC', [id]);
   const [checks] = await pool.query('SELECT id, label, team, stage, result, assigned_name assignedName, days FROM wf_checks WHERE cand_id = ? ORDER BY id', [id]);
+  /* the client's side: invitation, requests, interim reports */
+  const [reinits] = await pool.query('SELECT id, reason, status, asked_name `by`, asked_at at, checks, result, note FROM wf_reinits WHERE cand_id = ? ORDER BY id DESC', [id]), [[iv]] = await pool.query('SELECT i.*, l.opened_at FROM cand_invites i LEFT JOIN upload_links l ON l.id = i.link_id WHERE i.cand_id = ?', [id]);
+  const self = { stopAsk: w.stop_ask, stopReason: w.stop_reason, stopBy: w.stop_by, stopAt: w.stop_at, interimAt: w.interim_at, reinits, invite: iv ? { state: inviteState(iv), at: iv.created_at, submittedAt: iv.submitted_at, error: iv.mail_state === 'failed' && !iv.submitted_at ? iv.mail_error : '' } : null, given: d.self || null, may: A.has('workflow.mail'), interim: ['verify', 'qc'].includes(w.stage) && (A.has('reports.deliver') || A.has('qc.review')) };
   res.set('Cache-Control', 'no-store');
-  res.json({ cand: { ...view(w), task: tn(w.task_id), entryTask: tn(w.entry_task_id) }, link: l ? await publicLinkView(l) : null, url: l && mayWork ? linkUrl(l) : '', queries, checks, fields: typedFields(d), record: { k: id, p: r.pos, d }, docs, files, events, left, forms,
+  res.json({ self, cand: { ...view(w), task: tn(w.task_id), entryTask: tn(w.entry_task_id) }, link: l ? await publicLinkView(l) : null, url: l && mayWork ? linkUrl(l) : '', queries, checks, fields: typedFields(d), record: { k: id, p: r.pos, d }, docs, files, events, left, forms,
     can: { files: !(await fileGuard(id, req.user, A)), edit: (w.stage === 'crt' && A.has('workflow.mail')) || A.has('workflow.assign') || (work && mine && A.has('workflow.collect')), share: w.stage === 'crt' && A.has('workflow.mail'),
       assign: A.has('workflow.assign') && ['tl', 'docs', 'collected', 'entry'].includes(w.stage), waive: A.has('workflow.assign') && ['tl', 'docs', 'collected', 'entry'].includes(w.stage), collect: mayWork, request: (mayWork || (w.stage === 'collected' && A.has('workflow.assign'))) && !w.on_hold, submitDocs: w.stage === 'docs' && mayWork, complete: w.stage === 'entry' && mayWork, returnCrt: (w.stage === 'tl' || (w.stage === 'collected' && !w.collected_by)) && A.has('workflow.assign'), returnDocs: w.stage === 'collected' && !!w.collected_by && A.has('workflow.assign'),
       noDocs: !!w.docs_available && !w.collected_by && ((['crt', 'collected'].includes(w.stage) && (A.has('workflow.mail') || A.has('workflow.assign'))) || (w.stage === 'entry' && A.has('workflow.assign'))), gotDocs: !w.docs_available && ['crt', 'tl'].includes(w.stage) && (A.has('workflow.mail') || A.has('workflow.assign')), query: mayWork } });

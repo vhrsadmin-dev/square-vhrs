@@ -6,6 +6,8 @@ import { parse, nowSql, fail, event, lockCand, patchRecord, move, typedFields, m
 import { setCheck, caseToQc, workloads, confirmName, dayCount, secs, inTeams, isVerifier } from '../casework.js';
 import { sendWork, emails, badEmail } from '../workmail.js';
 import { reportPdf, zip } from '../report.js';
+import { closeQuery, endReinit } from '../caseflow.js';
+import { notice } from '../notices.js';
 
 export const casesRouter = Router();
 const wrap = f => async (req, res, next) => { try { await f(req, res); } catch (e) { if (e.status) res.status(e.status).json({ error: e.message, ...(e.extra || {}) }); else next(e); } };
@@ -64,7 +66,7 @@ casesRouter.get('/cases/checks', needs(...TEAM), wrap(async (req, res) => {
   const A = await acts(req), v = req.access.vteams || [], w = [], p = [];
   if (!A.has('checks.assign')) { w.push('k.assigned_to = ?'); p.push(req.user.id); } else if (v.length) { w.push('(k.team IN (?) OR k.assigned_to = ?)'); p.push(v, req.user.id); }
   if (TEAMS[req.query.team]) { w.push('k.team = ?'); p.push(req.query.team); }
-  const [rows] = await pool.query(`SELECT k.*, w.name cand_name, w.client_code, w.client_name, w.stage case_stage FROM wf_checks k JOIN wf_candidates w ON w.cand_id = k.cand_id WHERE (k.stage <> 'done' OR k.closed_at > ?)${w.length ? ` AND ${w.join(' AND ')}` : ''} ORDER BY k.received_at LIMIT 5000`, [later(-90), ...p]);
+  const [rows] = await pool.query(`SELECT k.*, w.name cand_name, w.client_code, w.client_name, w.stage case_stage FROM wf_checks k JOIN wf_candidates w ON w.cand_id = k.cand_id WHERE k.stage <> 'stopped' AND (k.stage <> 'done' OR k.closed_at > ?)${w.length ? ` AND ${w.join(' AND ')}` : ''} ORDER BY k.received_at LIMIT 5000`, [later(-90), ...p]);
   res.set('Cache-Control', 'no-store');
   res.json({ lead: A.has('checks.assign'), teams: v, rows: rows.map(k => ({ ...kView(k), name: k.cand_name, client: k.client_code, clientName: k.client_name, caseStage: k.case_stage })) });
 }));
@@ -163,8 +165,8 @@ casesRouter.delete('/cases/checks/:id/files/:file', needs(...TEAM), wrap(async (
   res.json({ ok: true });
 }));
 casesRouter.post('/cases/checks/:id/close', needs(...TEAM), wrap(async (req, res) => {
-  const result = req.body?.result, remarks = txt(req.body?.remarks, 4000); if (!['Positive', 'Negative'].includes(result)) fail(400, 'Choose Positive or Negative.', { field: 'result' });
-  if (result === 'Negative' && remarks.length < 5) fail(400, 'Write what does not match. It is printed in the report.', { field: 'remarks' });
+  const result = req.body?.result, remarks = txt(req.body?.remarks, 4000); if (!['Positive', 'Amber', 'Negative'].includes(result)) fail(400, 'Choose Positive, Amber or Negative.', { field: 'result' });
+  if (result !== 'Positive' && remarks.length < 5) fail(400, 'Write what does not match. It is printed in the report.', { field: 'remarks' });
   const qc = await onCheck(req, OPEN, async (c, k, w) => {
     const [[q]] = await c.query("SELECT COUNT(*) n FROM wf_queries WHERE check_id = ? AND status <> 'closed'", [k.id]); if (+q.n) fail(409, 'A suggestion on this check is still open. Wait for the answer, or ask the Team Lead to close it.');
     await setCheck(c, k, { stage: 'done', result, remarks: remarks || null, closed_by: req.user.id, closed_name: req.user.name, closed_at: nowSql(), days: dayCount(k.received_at, k.paused_sec), next_follow_at: null, back_note: null });
@@ -182,7 +184,7 @@ async function crtOf(c, w) {
 }
 casesRouter.post('/cases/queries', needs(...TEAM, 'workflow.collect', 'workflow.assign'), wrap(async (req, res) => {
   const A = await acts(req), kind = QN[req.body?.kind], text = txt(req.body?.text, 4000), check = txt(req.body?.check, 60); if (!kind) fail(400, 'Choose insufficiency or suggestion.'); if (text.length < 5) fail(400, kind === 'Insufficiency' ? 'Say what is missing or unclear.' : 'Write the suggestion.', { field: 'text' });
-  const add = (c, w, k) => c.query("INSERT INTO wf_queries (cand_id, check_id, kind, team, body, status, raised_by, raised_name, raised_at) VALUES (?,?,?,?,?,'lead',?,?,?)", [w.cand_id, k?.id || null, kind, k?.team || null, text, req.user.id, req.user.name, nowSql()]);
+  const add = (c, w, k) => c.query("INSERT INTO wf_queries (cand_id, check_id, kind, team, body, need_docs, status, raised_by, raised_name, raised_at) VALUES (?,?,?,?,?,?,'lead',?,?,?)", [w.cand_id, k?.id || null, kind, k?.team || null, text, txt(req.body?.docs, 500) || null, req.user.id, req.user.name, nowSql()]);
   if (check) { req.params.id = check; await onCheck(req, OPEN, async (c, k, w) => {
     await add(c, w, k); if (kind === 'Insufficiency') await setCheck(c, k, { stage: 'insuff', paused_at: nowSql(), next_follow_at: null });
     await event(c, { cand: w.cand_id, check: k.id, action: `${kind} raised`, note: `${w.name} · ${k.label} · ${text}`, act: 'checks.assign', team: k.team, user: req.user }); }); }
@@ -194,19 +196,21 @@ casesRouter.post('/cases/queries', needs(...TEAM, 'workflow.collect', 'workflow.
 }));
 const scope = (A, v, q) => ({ lead: q.check_id ? A.has('checks.assign') && inTeams(v, q.team) : A.has('workflow.assign') && !isVerifier(A, v), crt: A.has('reports.deliver') });
 casesRouter.get('/cases/queries', needs(...TEAM, 'workflow.collect', 'workflow.assign', 'reports.deliver'), wrap(async (req, res) => {
-  const A = await acts(req), v = req.access.vteams; const [rows] = await pool.query("SELECT q.*, w.name cand_name, w.client_code, w.client_name, w.emp_code, k.label, k.stage check_stage, k.assigned_name FROM wf_queries q JOIN wf_candidates w ON w.cand_id = q.cand_id LEFT JOIN wf_checks k ON k.id = q.check_id WHERE q.status <> 'closed' OR q.closed_at > ? ORDER BY q.id DESC LIMIT 3000", [later(-90)]);
+  const A = await acts(req), v = req.access.vteams; const [rows] = await pool.query("SELECT q.*, q.client_name client_by_name, w.name cand_name, w.client_code, w.client_name, w.emp_code, k.label, k.stage check_stage, k.assigned_name FROM wf_queries q JOIN wf_candidates w ON w.cand_id = q.cand_id LEFT JOIN wf_checks k ON k.id = q.check_id WHERE q.status <> 'closed' OR q.closed_at > ? ORDER BY q.id DESC LIMIT 3000", [later(-90)]);
   const seen = rows.map(q => [q, scope(A, v, q)]).filter(([q, s]) => s.lead || (s.crt && q.forwarded_at) || q.raised_by === req.user.id);
   /* customer addresses for the email */
   const to = {}; if (A.has('reports.deliver')) { const [m] = await pool.query('SELECT code, doc FROM client_master'); m.forEach(x => { const L = ((parse(x.doc) || {}).contacts || []).filter(y => y && y.email); to[x.code] = [...new Set((L.some(y => y.primary) ? L.filter(y => y.primary) : L.slice(0, 1)).map(y => y.email))].join(', '); }); }
+  const [pu] = await pool.query("SELECT DISTINCT client_code c FROM app_users WHERE active = 1 AND role_id IN ('clientadmin','clientuser')"), portal = new Set(pu.map(x => x.c));      // clients that can sign in
   const [F] = seen.length ? await pool.query("SELECT id, check_key, file_name name FROM documents WHERE check_key IN (?)", [seen.map(([q]) => `clear-${q.id}`)]) : [[]];
   res.set('Cache-Control', 'no-store');
-  res.json({ me: req.user.id, lead: A.has('checks.assign') || A.has('workflow.assign'), crt: A.has('reports.deliver'), to, rows: seen.map(([q, s]) => ({ id: q.id, kind: q.kind, status: q.status, body: q.body, cand: q.cand_id, name: q.cand_name, emp: q.emp_code, client: q.client_code, clientName: q.client_name, check: q.check_id, label: q.label || (q.kind === 'Insufficiency' ? 'Before verification' : 'Case'), team: q.team, raisedById: q.raised_by, raisedBy: q.raised_name, raisedAt: q.raised_at, leadNote: q.lead_note,
+  res.json({ me: req.user.id, lead: A.has('checks.assign') || A.has('workflow.assign'), crt: A.has('reports.deliver'), to, rows: seen.map(([q, s]) => ({ id: q.id, kind: q.kind, status: q.status, body: q.body, needDocs: q.need_docs || '', portalAt: q.portal_at, clientText: q.client_text, clientBy: q.client_by_name, clientAt: q.client_at, rejectNote: q.reject_note, portal: portal.has(q.client_code), cand: q.cand_id, name: q.cand_name, emp: q.emp_code, client: q.client_code, clientName: q.client_name, check: q.check_id, label: q.label || (q.kind === 'Insufficiency' ? 'Before verification' : 'Case'), team: q.team, raisedById: q.raised_by, raisedBy: q.raised_name, raisedAt: q.raised_at, leadNote: q.lead_note,
     forwardedBy: q.forwarded_name, forwardedAt: q.forwarded_at, crtId: q.crt_id, crt: q.crt_name, mailedTo: q.mailed_to, mailedAt: q.mailed_at, answer: q.answer, answeredBy: q.answered_name, answeredAt: q.answered_at, closedBy: q.closed_name, closedAt: q.closed_at, handler: q.assigned_name || q.raised_name, files: F.filter(f => f.check_key === `clear-${q.id}`).map(f => ({ id: f.id, name: f.name })), mayLead: s.lead, mayCrt: s.crt })) });
 }));
 const lockQuery = async (c, req, id) => { const [[x]] = await c.query('SELECT cand_id FROM wf_queries WHERE id = ?', [+id]); if (!x) fail(404, 'Not found.'); const w = await lockCand(c, x.cand_id), [[q]] = await c.query('SELECT * FROM wf_queries WHERE id = ? FOR UPDATE', [+id]), [[k]] = q.check_id ? await c.query('SELECT * FROM wf_checks WHERE id = ? FOR UPDATE', [q.check_id]) : [[]]; return { q, w, k: k || null, s: scope(await acts(req), req.access.vteams, q) }; };
-/* forward: Team Lead → CRT · clear: CRT → Team Lead, with the customer's answer · close: Team Lead resumes the case (insufficiency) or passes the answer on */
+/* release: CRT → client login · reject: CRT sends the client's answer back · accept: CRT verified the client's answer, the case goes on
+   forward: Team Lead → CRT · clear: CRT → Team Lead, with the customer's answer · close: Team Lead resumes the case (insufficiency) or passes the answer on */
 casesRouter.post('/cases/queries/:id/:op', needs('checks.assign', 'workflow.assign', 'reports.deliver'), wrap(async (req, res) => {
-  const op = req.params.op, note = txt(req.body?.note, 4000), files = Array.isArray(req.body?.files) ? req.body.files.slice(0, 10) : []; if (!['forward', 'clear', 'close'].includes(op)) fail(404, 'Not found.');
+  const op = req.params.op, note = txt(req.body?.note, 4000), files = Array.isArray(req.body?.files) ? req.body.files.slice(0, 10) : []; if (!['forward', 'clear', 'close', 'release', 'reject', 'accept'].includes(op)) fail(404, 'Not found.');
   const bufs = files.map(f => { if (!OK_FILE.test(f.type || '')) fail(400, `${txt(f.name, 80)}: only a PDF or an image.`); const buf = Buffer.from(String(f.data || '').replace(/^data:[^,]*,/, ''), 'base64'); if (!buf.length || buf.length > 10 * 1048576) fail(413, `${txt(f.name, 80)}: files can be up to 10 MB.`); return { ...f, buf }; });
   await tx(async c => {
     const { q, w, k, s } = await lockQuery(c, req, req.params.id), what = `${w.name}${k ? ` · ${k.label}` : ''}`, base = { cand: w.cand_id, check: q.check_id, user: req.user };
@@ -214,21 +218,26 @@ casesRouter.post('/cases/queries/:id/:op', needs('checks.assign', 'workflow.assi
       if (!s.lead) fail(403, 'Only the Team Lead can forward this.'); if (q.status !== 'lead') fail(409, 'This was already forwarded.'); const crt = await crtOf(c, w);
       await c.query("UPDATE wf_queries SET status = 'crt', lead_note = ?, forwarded_by = ?, forwarded_name = ?, forwarded_at = ?, crt_id = ?, crt_name = ? WHERE id = ?", [note || null, req.user.id, req.user.name, nowSql(), crt?.id || null, crt?.name || null, q.id]);
       await event(c, { ...base, action: `${q.kind} forwarded to CRT`, note: `${what} · ${q.body}`, target: crt?.id || null, act: crt ? '-' : 'reports.deliver' });
+    } else if (['release', 'reject', 'accept'].includes(op)) {
+      if (!s.crt) fail(403, 'Only CRT can do this.');
+      if (op === 'release') {
+        if (!['crt', 'client'].includes(q.status)) fail(409, 'This is not with CRT.'); const [[u]] = await c.query("SELECT COUNT(*) n FROM app_users WHERE active = 1 AND client_code = ? AND role_id IN ('clientadmin','clientuser')", [w.client_code]); if (!+u.n) fail(409, 'This client has no login yet. Create one in Client Master, or send the email.');
+        const docs = txt(req.body?.docs, 500) || q.need_docs || null; await c.query("UPDATE wf_queries SET status = 'client', portal_at = ?, need_docs = ? WHERE id = ?", [nowSql(), docs, q.id]);
+        await event(c, { ...base, action: `${q.kind} sent to the client login`, note: `${what} · ${q.body}` }); await notice(c, { client: w.client_code, cand: w.cand_id, title: q.kind === 'Insufficiency' ? 'Insufficiency: your action is needed' : 'We need your answer', body: `${k ? `${k.label}: ` : ''}${q.body}${docs ? `\nRequired documents: ${docs}` : ''}`, page: 'portal-insuff' });
+      } else {
+        if (q.status !== 'review') fail(409, 'There is no new answer of the client.');
+        if (op === 'reject') { if (note.length < 3) fail(400, 'Write what is still missing.', { field: 'note' }); await c.query("UPDATE wf_queries SET status = 'client', reject_note = ? WHERE id = ?", [note, q.id]); await event(c, { ...base, action: `${q.kind} sent back to the client`, note: `${what} · ${note}` }); await notice(c, { client: w.client_code, cand: w.cand_id, title: 'We need something more', body: note, page: 'portal-insuff' }); }
+        else { const ans = [q.client_text, note].filter(Boolean).join(' · ').slice(0, 4000); await c.query('UPDATE wf_queries SET answer = ?, answered_by = ?, answered_name = ?, answered_at = ? WHERE id = ?', [ans, req.user.id, req.user.name, nowSql(), q.id]); q.answer = ans; await closeQuery(c, { q, w, k }, { user: req.user, note, resume: 'Insufficiency cleared by the client · case resumed' });
+          if (q.kind === 'Insufficiency') await event(c, { ...base, action: 'Insufficiency clearance verified by CRT', note: what, act: k ? 'checks.assign' : 'workflow.assign', team: k?.team }); await notice(c, { client: w.client_code, cand: w.cand_id, title: q.kind === 'Insufficiency' ? 'Insufficiency cleared' : 'Thank you for your answer', body: 'Your documents were verified. The case goes on.', page: 'portal-insuff', mail: false }); }
+      }
     } else if (op === 'clear') {
-      if (!s.crt) fail(403, 'Only CRT can record the customer’s answer.'); if (!['crt', 'client'].includes(q.status)) fail(409, 'This is not with CRT.'); if (note.length < 3) fail(400, 'Write what the customer answered.', { field: 'note' });
+      if (!s.crt) fail(403, 'Only CRT can record the customer’s answer.'); if (!['crt', 'client', 'review'].includes(q.status)) fail(409, 'This is not with CRT.'); if (note.length < 3) fail(400, 'Write what the customer answered.', { field: 'note' });
       for (const f of bufs) await c.query('INSERT INTO documents (cand_id, check_key, file_name, mime_type, size_bytes, content, uploaded_by) VALUES (?,?,?,?,?,?,?)', [w.cand_id, `clear-${q.id}`, txt(f.name, 255) || 'clearance', f.type, f.buf.length, f.buf, req.user.id]);
       await c.query("UPDATE wf_queries SET status = 'cleared', answer = ?, answered_by = ?, answered_name = ?, answered_at = ? WHERE id = ?", [note, req.user.id, req.user.name, nowSql(), q.id]);
       await event(c, { ...base, action: q.kind === 'Insufficiency' ? 'Insufficiency clearance received' : 'Customer answered the suggestion', note: `${what} · handled by ${k?.assigned_name || q.raised_name} · ${note}`, act: k ? 'checks.assign' : 'workflow.assign', team: k?.team });
     } else {
       if (!s.lead) fail(403, 'Only the Team Lead can do this.'); if (q.status === 'closed') fail(409, 'This is already closed.'); if (q.status !== 'cleared' && note.length < 3) fail(400, 'Write the answer first.', { field: 'note' });
-      await c.query("UPDATE wf_queries SET status = 'closed', answer = COALESCE(answer, ?), closed_name = ?, closed_at = ? WHERE id = ?", [note || null, req.user.name, nowSql(), q.id]);
-      for (const f of k ? [k.id] : ['applicant']) await c.query('UPDATE documents SET check_key = ? WHERE check_key = ? AND cand_id = ?', [f, `clear-${q.id}`, w.cand_id]);     // the clearance files go to the check
-      if (q.kind === 'Insufficiency') {
-        const sec = secs(k ? k.paused_at : w.hold_at);
-        if (k && k.stage === 'insuff') await setCheck(c, k, { stage: k.assigned_to ? 'progress' : 'new', paused_sec: k.paused_sec + sec, paused_at: null, due_at: k.due_at ? new Date(+new Date(`${k.due_at.replace(' ', 'T')}Z`) + sec * 1000).toISOString().slice(0, 19).replace('T', ' ') : null });
-        else if (!k) { await c.query("UPDATE wf_candidates SET on_hold = 0, hold_at = NULL, paused_sec = paused_sec + ?, doc_due_at = IF(stage = 'docs', doc_due_at + INTERVAL ? SECOND, doc_due_at), de_due_at = IF(stage = 'entry', de_due_at + INTERVAL ? SECOND, de_due_at) WHERE cand_id = ?", [sec, sec, sec, w.cand_id]); await patchRecord(c, w.cand_id, d => { d.status = w.stage === 'docs' ? 'Pending Documents' : 'Documents Received'; }); }
-      }
-      await event(c, { ...base, action: q.kind === 'Insufficiency' ? 'Case resumed' : 'Suggestion answered', note: `${what} · ${note || q.answer || ''}`, target: k?.assigned_to || w.assigned_to || q.raised_by, act: '-' });
+      await closeQuery(c, { q, w, k }, { user: req.user, note });
     }
   });
   res.json({ ok: true });
@@ -236,9 +245,9 @@ casesRouter.post('/cases/queries/:id/:op', needs('checks.assign', 'workflow.assi
 /* one email to one customer about several of them */
 casesRouter.post('/cases/query-mail', needs('reports.deliver'), wrap(async (req, res) => {
   const b = req.body || {}, L = ids(b.ids).map(Number); if (!L.length) fail(400, 'Choose what to send.'); const subject = txt(b.subject, 300), text = txt(b.text, 20000), to = emails(b.to), cc = emails(b.cc), bad = badEmail([...to, ...cc]); if (!to.length) fail(400, 'Enter the customer’s email address.', { field: 'to' }); if (bad) fail(400, `“${bad}” is not a valid email address.`, { field: 'to' }); if (!subject || !text) fail(400, 'Write a subject and a message.');
-  const [Q] = await pool.query('SELECT q.id, q.status, q.kind, q.cand_id, q.check_id, w.client_code, w.name FROM wf_queries q JOIN wf_candidates w ON w.cand_id = q.cand_id WHERE q.id IN (?)', [L]); if (Q.length !== L.length || Q.some(q => !['crt', 'client'].includes(q.status))) fail(409, 'Some of these are no longer with CRT. Reload the list.'); if (new Set(Q.map(q => q.client_code)).size > 1) fail(400, 'Choose items of one customer.');
+  const [Q] = await pool.query('SELECT q.id, q.status, q.kind, q.body, q.portal_at, q.cand_id, q.check_id, w.client_code, w.name FROM wf_queries q JOIN wf_candidates w ON w.cand_id = q.cand_id WHERE q.id IN (?)', [L]); if (Q.length !== L.length || Q.some(q => !['crt', 'client'].includes(q.status))) fail(409, 'Some of these are no longer with CRT. Reload the list.'); if (new Set(Q.map(q => q.client_code)).size > 1) fail(400, 'Choose items of one customer.');
   const r = await sendWork(req.user.id, { to, cc, subject, text, context: `queries:${L.join(',')}` }); if (!r.ok) fail(502, `The email was not sent. ${r.error}`);
-  await tx(async c => { await c.query("UPDATE wf_queries SET status = IF(status = 'crt', 'client', status), mailed_to = ?, mailed_at = ? WHERE id IN (?)", [to.join(', ').slice(0, 500), nowSql(), L]); for (const q of Q) await event(c, { cand: q.cand_id, check: q.check_id, action: `${q.kind} emailed to the customer`, note: to.join(', '), user: req.user }); });
+  await tx(async c => { await c.query("UPDATE wf_queries SET status = IF(status = 'crt', 'client', status), mailed_to = ?, mailed_at = ?, portal_at = COALESCE(portal_at, ?) WHERE id IN (?)", [to.join(', ').slice(0, 500), nowSql(), nowSql(), L]); for (const q of Q) if (!q.portal_at) await notice(c, { client: q.client_code, cand: q.cand_id, title: q.kind === 'Insufficiency' ? 'Insufficiency: your action is needed' : 'We need your answer', body: q.body, page: 'portal-insuff', mail: false }); for (const q of Q) await event(c, { cand: q.cand_id, check: q.check_id, action: `${q.kind} emailed to the customer`, note: to.join(', '), user: req.user }); });
   res.json({ ok: true, n: L.length });
 }));
 
@@ -279,19 +288,27 @@ casesRouter.post('/cases/qc/:id/return', needs('qc.review'), wrap(async (req, re
 }));
 
 const human = s => String(s).replace(/_/g, ' ').replace(/^./, x => x.toUpperCase());
+/** the PDF of a case; only: the checks that go into it (interim report) */
+async function buildReport(c, w, { labels, note, at, version, no, result, days, interim }) {
+  const { d, checks: all, forms, files, docs } = await caseData(c, w.cand_id), checks = interim ? all.filter(k => k.stage === 'done') : all, f = typedFields(d);
+  return reportPdf({ no, version, client: w.client_name || w.client_code, result, interim: interim ? all.filter(k => k.stage !== 'done').map(k => k.label) : null, received: w.reinit_at || w.shared_at || w.created_at, completed: at, days, qcNote: note, cand: { id: w.cand_id, name: w.name, emp: w.emp_code, dob: d.dob, gender: f.gender, father: f.father, mobile: w.mobile || mob10(d.mobile), email: w.email, address: [f.a1, f.a2, f.a3, f.town, f.dist, f.state, f.pin].filter(Boolean).join(', ') },
+    checks: checks.map(k => { const L = labels[k.form] || {}, vals = forms[`${w.cand_id}:${k.form}`] || {}, w0 = k.label.toLowerCase().replace(/\s*\d+$/, '').replace(/ check$/, '');
+      return { label: k.label, result: k.result, days: k.days, closed: k.closed_at, remarks: k.remarks, source: [k.source_name, k.source_role, k.source_email].filter(Boolean).join(', '), values: Object.entries(vals).filter(([, x]) => ['string', 'number', 'boolean'].includes(typeof x) && x !== '' && x !== false && String(x).length < 400 && !/^data:/.test(x)).slice(0, 60).map(([n, x]) => [L[n] || human(n), x === true ? 'Yes' : /a+dha+r.*(no|num)/i.test(n) ? `XXXX XXXX ${String(x).replace(/\s/g, '').slice(-4)}` : x]),
+        files: [...docs.filter(x => String(x.checks || '').toLowerCase().includes(w0) && files.some(y => y.check_key === x.doc_key)).map(x => x.doc_name || x.doc), ...files.filter(x => x.check_key === k.id).map(x => x.name)] }; }) });
+}
+const fileOf = (no, w) => `${`${no} ${w.name}`.replace(/[^\w .-]+/g, '').replace(/\s+/g, ' ').trim()}.pdf`;
 casesRouter.post('/cases/qc/:id/clear', needs('qc.review'), wrap(async (req, res) => {
   const b = req.body || {}, A = await acts(req), note = txt(b.note, 4000), labels = b.labels && typeof b.labels === 'object' ? b.labels : {}; if (!b.requirements || !b.customer || !b.candidate || !b.findings) fail(400, 'Tick all four points after checking them.');
   const out = await tx(async c => {
-    const w = await lockCand(c, req.params.id); if (w.stage !== 'qc') fail(409, `This case is “${STAGES[w.stage]}”.`); const { d, checks, forms, files, docs } = await caseData(c, w.cand_id);
+    const w = await lockCand(c, req.params.id); if (w.stage !== 'qc') fail(409, `This case is “${STAGES[w.stage]}”.`); const { checks } = await caseData(c, w.cand_id);
     if (checks.some(k => k.closed_by === req.user.id) && !A.has('roles.manage')) fail(403, 'You completed a check of this case. Someone else in QC must review it.');
-    const f = typedFields(d), result = checks.some(k => k.result === 'Negative') ? 'Negative' : 'Positive', at = nowSql(), received = w.shared_at || w.created_at, days = dayCount(received, w.paused_sec), [[v]] = await c.query('SELECT COALESCE(MAX(version), 0) + 1 v FROM wf_reports WHERE cand_id = ?', [w.cand_id]), no = `BGV-${w.client_code}-${w.cand_id.replace(/\D/g, '')}${v.v > 1 ? `-V${v.v}` : ''}`;
-    const pdf = await reportPdf({ no, version: v.v, client: w.client_name || w.client_code, result, received, completed: at, days, qcNote: note, cand: { id: w.cand_id, name: w.name, emp: w.emp_code, dob: d.dob, gender: f.gender, father: f.father, mobile: w.mobile || mob10(d.mobile), email: w.email, address: [f.a1, f.a2, f.a3, f.town, f.dist, f.state, f.pin].filter(Boolean).join(', ') },
-      checks: checks.map(k => { const L = labels[k.form] || {}, vals = forms[`${w.cand_id}:${k.form}`] || {}, w0 = k.label.toLowerCase().replace(/\s*\d+$/, '').replace(/ check$/, '');
-        return { label: k.label, result: k.result, days: k.days, closed: k.closed_at, remarks: k.remarks, source: [k.source_name, k.source_role, k.source_email].filter(Boolean).join(', '), values: Object.entries(vals).filter(([, x]) => ['string', 'number', 'boolean'].includes(typeof x) && x !== '' && x !== false && String(x).length < 400 && !/^data:/.test(x)).slice(0, 60).map(([n, x]) => [L[n] || human(n), x === true ? 'Yes' : /a+dha+r.*(no|num)/i.test(n) ? `XXXX XXXX ${String(x).replace(/\s/g, '').slice(-4)}` : x]),
-          files: [...docs.filter(x => String(x.checks || '').toLowerCase().includes(w0) && files.some(y => y.check_key === x.doc_key)).map(x => x.doc_name || x.doc), ...files.filter(x => x.check_key === k.id).map(x => x.name)] }; }) });
-    const crt = await crtOf(c, w), name = `${no} ${w.name}`.replace(/[^\w .-]+/g, '').replace(/\s+/g, ' ').trim();
-    const [r] = await c.query('INSERT INTO wf_reports (cand_id, client_code, version, file_name, content, size_bytes, crt_id, crt_name, created_name, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)', [w.cand_id, w.client_code, v.v, `${name}.pdf`, pdf, pdf.length, crt?.id || null, crt?.name || null, req.user.name, at]);
-    await move(c, w, 'done', { user: req.user, action: 'QC cleared · final report ready', note: `${w.name} · ${w.client_name || w.client_code} · ${result}`, target: crt?.id || null, act: crt ? '-' : 'reports.deliver', set: { qc_by: req.user.id, qc_name: req.user.name, qc_at: at, qc_note: note || null, result, days }, record: x => { x.result = result === 'Negative' ? 'R' : 'G'; } });
+    const result = checks.some(k => k.result === 'Negative') ? 'Negative' : checks.some(k => k.result === 'Amber') ? 'Amber' : 'Positive', at = nowSql(), days = dayCount(w.reinit_at || w.shared_at || w.created_at, w.paused_sec), [[v]] = await c.query("SELECT COALESCE(MAX(version), 0) + 1 v FROM wf_reports WHERE cand_id = ? AND kind = 'final'", [w.cand_id]), no = `BGV-${w.client_code}-${w.cand_id.replace(/\D/g, '')}${v.v > 1 ? `-V${v.v}` : ''}`;
+    const pdf = await buildReport(c, w, { labels, note, at, version: v.v, no, result, days });
+    const crt = await crtOf(c, w);
+    const [r] = await c.query("INSERT INTO wf_reports (cand_id, client_code, version, file_name, content, size_bytes, crt_id, crt_name, created_name, created_at, kind, result) VALUES (?,?,?,?,?,?,?,?,?,?,'final',?)", [w.cand_id, w.client_code, v.v, fileOf(no, w), pdf, pdf.length, crt?.id || null, crt?.name || null, req.user.name, at, result]);
+    await move(c, w, 'done', { user: req.user, action: 'QC cleared · final report ready', note: `${w.name} · ${w.client_name || w.client_code} · ${result}`, target: crt?.id || null, act: crt ? '-' : 'reports.deliver', set: { qc_by: req.user.id, qc_name: req.user.name, qc_at: at, qc_note: note || null, result, days, stop_ask: null }, record: x => { x.result = { Negative: 'R', Amber: 'A' }[result] || 'G'; } });
+    const again = await endReinit(c, w, result);
+    await notice(c, { client: w.client_code, cand: w.cand_id, title: again ? 'Re-initiation completed: new report' : 'Verification completed: report ready', body: `Result: ${result}`, page: 'portal-reports' });
     return { id: r.insertId, client: w.client_code, crt: crt?.id || null };
   });
   /* automatic delivery, when it is switched on for this customer */
@@ -302,17 +319,32 @@ casesRouter.post('/cases/qc/:id/clear', needs('qc.review'), wrap(async (req, res
 
 /* ---------------------------------------------------------------- reports */
 async function deliver(list, { uid, by, to, cc, subject, text }) {
-  const [R] = await pool.query('SELECT r.*, w.name, w.client_name, w.result FROM wf_reports r JOIN wf_candidates w ON w.cand_id = r.cand_id WHERE r.id IN (?) ORDER BY r.id', [list]); if (!R.length) return { ok: false, error: 'The report was not found.' };
-  const L = R.map(r => `- ${r.name} (${r.cand_id}): ${r.result}`).join('\n');
+  const [R] = await pool.query('SELECT r.*, w.name, w.client_name, COALESCE(r.result, w.result) result FROM wf_reports r JOIN wf_candidates w ON w.cand_id = r.cand_id WHERE r.id IN (?) ORDER BY r.id', [list]); if (!R.length) return { ok: false, error: 'The report was not found.' };
+  const L = R.map(r => `- ${r.name} (${r.cand_id}): ${r.kind === 'interim' ? 'interim, so far ' : ''}${r.result}`).join('\n');
   const m = await sendWork(uid, { to, cc, subject: subject || `Background verification report${R.length === 1 ? `: ${R[0].name}` : `s (${R.length})`}`, text: text || `Dear Sir / Madam,\n\nPlease find attached the background verification report${R.length === 1 ? '' : 's'} for:\n\n${L}\n\nRegards,\nVoltech HR Services, BGV team`, attachments: R.map(r => ({ name: r.file_name, type: 'application/pdf', data: r.content })), context: `reports:${list.join(',')}` });
   if (!m.ok) { await pool.query('UPDATE wf_reports SET send_error = ? WHERE id IN (?)', [String(m.error).slice(0, 500), list]); return m; }
   await pool.query('UPDATE wf_reports SET sent_to = ?, sent_at = ?, sent_name = ?, send_error = NULL WHERE id IN (?)', [emails(to).join(', ').slice(0, 500), nowSql(), by, list]);
   for (const r of R) await event(pool, { cand: r.cand_id, action: 'Report sent to the customer', note: emails(to).join(', '), act: '-', by });
   return m;
 }
+/* a report on the checks completed so far, while the others go on */
+casesRouter.post('/cases/interim/:id', needs('reports.deliver', 'qc.review'), wrap(async (req, res) => {
+  const labels = req.body?.labels && typeof req.body.labels === 'object' ? req.body.labels : {}, note = txt(req.body?.note, 4000);
+  const id = await tx(async c => {
+    const w = await lockCand(c, req.params.id); if (!['verify', 'qc'].includes(w.stage)) fail(409, 'An interim report needs a case in verification.');
+    const [K] = await c.query("SELECT result FROM wf_checks WHERE cand_id = ? AND stage = 'done'", [w.cand_id]); if (!K.length) fail(409, 'No check is completed yet.');
+    const at = nowSql(), so = K.some(k => k.result === 'Negative') ? 'Negative' : K.some(k => k.result === 'Amber') ? 'Amber' : 'Positive', [[v]] = await c.query("SELECT COUNT(*) + 1 v FROM wf_reports WHERE cand_id = ? AND kind = 'interim'", [w.cand_id]), no = `BGV-${w.client_code}-${w.cand_id.replace(/\D/g, '')}-I${v.v}`, crt = await crtOf(c, w);
+    const pdf = await buildReport(c, w, { labels, note, at, version: v.v, no, result: so, days: dayCount(w.reinit_at || w.shared_at || w.created_at, w.paused_sec), interim: true });
+    const [r] = await c.query("INSERT INTO wf_reports (cand_id, client_code, version, file_name, content, size_bytes, crt_id, crt_name, created_name, created_at, kind, result) VALUES (?,?,?,?,?,?,?,?,?,?,'interim',?)", [w.cand_id, w.client_code, v.v, fileOf(no, w), pdf, pdf.length, crt?.id || null, crt?.name || null, req.user.name, at, so]);
+    await c.query('UPDATE wf_candidates SET interim_at = ? WHERE cand_id = ?', [at, w.cand_id]);
+    await event(c, { cand: w.cand_id, action: 'Interim report made', note: `${w.name} · ${K.length} checks completed so far · ${so}`, user: req.user }); await notice(c, { client: w.client_code, cand: w.cand_id, title: 'Interim report ready', body: `${K.length} check${K.length === 1 ? ' is' : 's are'} completed so far. The others go on.`, page: 'portal-reports' });
+    return r.insertId;
+  });
+  res.json({ ok: true, report: id });
+}));
 const mayReport = needs('reports.deliver', 'qc.review');
 casesRouter.get('/cases/reports', mayReport, wrap(async (req, res) => {
-  const A = await acts(req), [rows] = await pool.query('SELECT r.id, r.cand_id cand, r.client_code client, r.version, r.file_name file, r.size_bytes size, r.crt_id crtId, r.crt_name crt, r.created_name qcBy, r.created_at at, r.sent_to sentTo, r.sent_at sentAt, r.sent_name sentBy, r.send_error sendError, w.name, w.client_name clientName, w.result, w.days FROM wf_reports r JOIN wf_candidates w ON w.cand_id = r.cand_id ORDER BY r.id DESC LIMIT 3000');
+  const A = await acts(req), [rows] = await pool.query('SELECT r.id, r.cand_id cand, r.client_code client, r.version, r.file_name file, r.size_bytes size, r.crt_id crtId, r.crt_name crt, r.created_name qcBy, r.created_at at, r.sent_to sentTo, r.sent_at sentAt, r.sent_name sentBy, r.send_error sendError, r.kind, w.name, w.client_name clientName, COALESCE(r.result, w.result) result, w.days FROM wf_reports r JOIN wf_candidates w ON w.cand_id = r.cand_id ORDER BY r.id DESC LIMIT 3000');
   const [m] = await pool.query('SELECT code, name, status, doc FROM client_master'), [s] = await pool.query('SELECT * FROM wf_client_settings'), S = new Map(s.map(x => [x.client_code, x]));
   const clients = m.map(x => { const L = ((parse(x.doc) || {}).contacts || []).filter(y => y && y.email), own = S.get(x.code); return { code: x.code, name: x.name, active: x.status === 'Active', auto: !!own?.auto_report, to: own?.report_to || [...new Set((L.some(y => y.primary) ? L.filter(y => y.primary) : L.slice(0, 1)).map(y => y.email))].join(', ') }; }).sort((a, b) => a.name.localeCompare(b.name));
   res.set('Cache-Control', 'no-store'); res.json({ me: req.user.id, send: A.has('reports.deliver'), rows, clients });

@@ -33,6 +33,7 @@ export const ACTIONS = [
   ['workflow.verify', 'Verify checks', 'Verification team: contact employers and institutions, send verification emails, record the result.', 'Verification'],
   ['qc.review', 'Quality control', 'QC: review completed cases, clear them for the report or return a check.', 'Verification'],
   ['reports.deliver', 'Handle customer queries and reports', 'CRT: email insufficiencies and suggestions to customers, clear them, download and send final reports.', 'Verification'],
+  ['invoices.manage', 'Invoices and payments', 'CRT, Accounts, Admin: add client invoices with annexure, record payments.', 'Administration'],
   ['clients.manage', 'Add and edit clients', 'Create clients, contacts, agreements, packages and rates in Client Master.', 'Administration'],
   ['users.manage', 'Manage users', 'Add and edit staff, reset passwords.', 'Administration'],
   ['roles.manage', 'Manage roles and permissions', 'Create roles and change what each role and each person can open and do.', 'Administration'],

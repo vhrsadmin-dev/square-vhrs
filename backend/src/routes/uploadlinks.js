@@ -24,6 +24,8 @@ import { filesChanged, event, fail } from '../workflow.js';
 import { UNSORTED, unpack, store } from '../docfiles.js';
 import { docState } from '../docrules.js';
 import { seal, open } from '../zoho.js';
+import { isInvite } from '../invites.js';
+import { INVITE_PAGE } from '../invitepage.js';
 
 export const uploadLinksRouter = Router();      // behind requireAuth
 export const uploadPublicRouter = Router();     // no sign-in
@@ -142,7 +144,7 @@ function limited(key, max, ms) {
   if (hits.size > 5000) for (const [k, v] of hits) if (!v.some(t => now - t < ms)) hits.delete(k);
   return h.length > max;
 }
-async function linkOf(req, res) {
+export async function linkOf(req, res) {
   const t = String(req.params.token || '');
   if (!TOKEN_RE.test(t)) { res.status(404).json({ error: 'This link is not valid.' }); return null; }
   if (limited(`ip:${req.ip}`, 300, 10 * 60e3)) { res.status(429).json({ error: 'Too many requests — wait a few minutes and try again.' }); return null; }
@@ -154,13 +156,13 @@ async function linkOf(req, res) {
   return l;
 }
 /* what this candidate is asked for now: the case's own list (documents can be added or set to “not needed” after the link was sent) */
-async function wanted(l) {
+export async function wanted(l) {
   const [rows] = await pool.query("SELECT doc_key, doc_name, checks, status, rule, grp FROM wf_documents WHERE cand_id = ? AND status <> 'Not needed' ORDER BY rule = 'opt', rule = 'any', doc_name", [l.cand_id]);
   if (!rows.length) return { docs: parseDocs(l.docs).map(d => ({ ...d, rule: 'must' })), state: null };
   return { docs: rows.map(d => ({ key: d.doc_key, doc: d.doc_name, checks: String(d.checks || '').split(', ').filter(Boolean), rule: d.rule, asked: d.status === 'Requested' })), state: docState(rows) };
 }
 /* until the case is with the verification teams; later only when a document is still open */
-async function closed(l) {
+export async function closed(l) {
   const [[w]] = await pool.query('SELECT stage FROM wf_candidates WHERE cand_id = ?', [l.cand_id]); if (!w || ['crt', 'tl', 'docs', 'collected', 'entry'].includes(w.stage)) return false;
   if (w.stage !== 'verify') return true; const [[n]] = await pool.query("SELECT COUNT(*) n FROM wf_documents WHERE cand_id = ? AND (status = 'Requested' OR (rule = 'must' AND status = 'Pending'))", [l.cand_id]); return !+n.n;
 }
@@ -216,11 +218,12 @@ uploadPublicRouter.post('/public/upload/:token/submit', async (req, res) => {
 });
 
 /* ---------------------------------------------------------------- the page */
-export const uploadPage = (req, res) => {
+export const uploadPage = async (req, res) => {
+  const inv = TOKEN_RE.test(req.params.token || '') && await isInvite(sha(req.params.token));
   res.set('Cache-Control', 'no-store');
   res.set('Referrer-Policy', 'no-referrer');
   res.set('X-Robots-Tag', 'noindex, nofollow');
-  res.type('html').send(PAGE);
+  res.type('html').send(inv ? INVITE_PAGE : PAGE);
 };
 const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">
 <title>Upload your documents · Voltech BGV</title>

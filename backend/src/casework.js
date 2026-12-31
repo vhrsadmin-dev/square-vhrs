@@ -8,6 +8,7 @@
  *             insuff     insufficiency raised · the day count is paused
  *             done       Positive or Negative
  *   a query   (insufficiency or suggestion)  lead → crt → client → cleared → closed
+ *             in the client login: client → review (answered) → closed when CRT has verified it
  */
 import { pool } from './db.js';
 import { parse, nowSql, event, move, patchRecord } from './workflow.js';
@@ -47,13 +48,13 @@ export async function routeChecks(c, w, user, { set = {}, record, note } = {}) {
 }
 
 /* a check's stage → what the other screens show on the candidate record */
-const shown = k => ({ new: 'Under Verification', progress: 'In Progress', waiting: k.team === 'employment' ? 'Awaiting Employer Response' : k.team === 'education' ? 'Awaiting Institution Response' : 'In Progress', confirmed: 'In Progress', insuff: 'Insufficient', done: k.result === 'Negative' ? 'Negative' : 'Verified – Clear' }[k.stage]);
+const shown = k => ({ new: 'Under Verification', progress: 'In Progress', waiting: k.team === 'employment' ? 'Awaiting Employer Response' : k.team === 'education' ? 'Awaiting Institution Response' : 'In Progress', confirmed: 'In Progress', insuff: 'Insufficient', stopped: 'Closed', done: k.result === 'Negative' ? 'Negative' : k.result === 'Amber' ? 'Verified – Discrepancy' : 'Verified – Clear' }[k.stage]);
 /** change a check row, and show it on the candidate record */
 export async function setCheck(c, k, set) {
   const v = { ...set, updated_at: nowSql() };
   await c.query(`UPDATE wf_checks SET ${Object.keys(v).map(x => `${x} = ?`).join(', ')} WHERE id = ?`, [...Object.values(v), k.id]);
   Object.assign(k, v);
-  if (set.stage || set.assigned_name !== undefined) await patchRecord(c, k.cand_id, d => { const x = (d.checks || []).find(y => y.id === k.id); if (x) { x.status = shown(k); x.assignee = k.assigned_name || ''; } d.done = (d.checks || []).filter(y => ['Verified – Clear', 'Negative'].includes(y.status)).length; d.exec = [...new Set((d.checks || []).map(y => y.assignee).filter(Boolean))].join(', '); });
+  if (set.stage || set.assigned_name !== undefined) await patchRecord(c, k.cand_id, d => { const x = (d.checks || []).find(y => y.id === k.id); if (x) { x.status = shown(k); x.assignee = k.assigned_name || ''; } d.done = (d.checks || []).filter(y => ['Verified – Clear', 'Verified – Discrepancy', 'Negative'].includes(y.status)).length; d.exec = [...new Set((d.checks || []).map(y => y.assignee).filter(Boolean))].join(', '); });
 }
 /** the last check is completed → the whole case goes to QC */
 export async function caseToQc(c, w, user) {
@@ -67,7 +68,7 @@ export async function caseToQc(c, w, user) {
 export async function workloads(c = pool) {
   const M = new Map(), add = (id, k, n) => { if (!id) return; const o = M.get(id) || {}; o[k] = (o[k] || 0) + n; M.set(id, o); };
   const [a] = await c.query("SELECT assigned_to id, stage, COUNT(*) n FROM wf_candidates WHERE stage IN ('docs','entry') GROUP BY assigned_to, stage"); a.forEach(r => add(r.id, r.stage, +r.n));
-  const [b] = await c.query("SELECT assigned_to id, team, cat, COUNT(*) n FROM wf_checks WHERE stage <> 'done' GROUP BY assigned_to, team, cat");
+  const [b] = await c.query("SELECT assigned_to id, team, cat, COUNT(*) n FROM wf_checks WHERE stage NOT IN ('done','stopped') GROUP BY assigned_to, team, cat");
   b.forEach(r => add(r.id, r.team === 'checks' ? (['Criminal', 'Identity'].includes(r.cat) ? 'criminal' : 'misc') : r.team === 'address' && r.cat !== 'Address' ? 'misc' : r.team, +r.n));
   const [z] = await c.query("SELECT worker_id id, COUNT(*) n FROM wf_client_zips WHERE status = 'assigned' AND worker_id IS NOT NULL GROUP BY worker_id").catch(e => { if (['ER_NO_SUCH_TABLE', 'ER_BAD_FIELD_ERROR'].includes(e.code)) return [[]]; throw e; }); z.forEach(r => add(r.id, 'zip', +r.n));      // an older step of the database update is running
   return M;
@@ -80,7 +81,7 @@ export async function caseSummary(A, me, vteams) {
   const out = { teams: {}, queries: 0, qc: 0, reports: 0 };
   if (A.has('checks.assign')) { const [r] = await pool.query(`SELECT team, COUNT(*) n FROM wf_checks WHERE stage = 'new'${teamsSql(A, vteams)} GROUP BY team`); r.forEach(x => { out.teams[x.team] = +x.n; }); }
   if (A.has('workflow.verify')) { const [r] = await pool.query("SELECT team, COUNT(*) n FROM wf_checks WHERE assigned_to = ? AND stage IN ('progress','confirmed') GROUP BY team", [me]); r.forEach(x => { out.teams[x.team] = (out.teams[x.team] || 0) + +x.n; }); }
-  const q = []; if (A.has('workflow.assign') && !isVerifier(A, vteams)) q.push("(status IN ('lead','cleared') AND check_id IS NULL)"); if (A.has('checks.assign')) q.push(`(status IN ('lead','cleared') AND check_id IS NOT NULL${teamsSql(A, vteams)})`); if (A.has('reports.deliver')) q.push("status = 'crt'");
+  const q = []; if (A.has('workflow.assign') && !isVerifier(A, vteams)) q.push("(status IN ('lead','cleared') AND check_id IS NULL)"); if (A.has('checks.assign')) q.push(`(status IN ('lead','cleared') AND check_id IS NOT NULL${teamsSql(A, vteams)})`); if (A.has('reports.deliver')) q.push("status IN ('crt','review')");
   if (q.length) { const [r] = await pool.query(`SELECT kind, COUNT(*) n FROM wf_queries WHERE ${q.join(' OR ')} GROUP BY kind`); out.insuff = 0; out.suggest = 0; r.forEach(x => { out[x.kind === 'Insufficiency' ? 'insuff' : 'suggest'] = +x.n; }); }
   if (A.has('qc.review')) { const [[r]] = await pool.query("SELECT COUNT(*) n, SUM(qc_to IS NULL) free FROM wf_candidates WHERE stage = 'qc'"); out.qc = +r.n; out.qcFree = +r.free || 0; }
   if (A.has('reports.deliver')) { const [[r]] = await pool.query('SELECT COUNT(*) n FROM wf_reports WHERE sent_at IS NULL AND (crt_id IS NULL OR crt_id = ?)', [me]); out.reports = +r.n; }

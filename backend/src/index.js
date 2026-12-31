@@ -36,6 +36,10 @@ import { clientsRouter } from './routes/clients.js';
 import { workflowRouter } from './routes/workflow.js';
 import { casesRouter } from './routes/cases.js';
 import { portalRouter } from './routes/portal.js';
+import { clientPortalRouter } from './routes/clientportal.js';
+import { clientDeskRouter } from './routes/clientdesk.js';
+import { invitePublicRouter } from './invites.js';
+import { activity } from './activity.js';
 import { clientGate } from './clientaccess.js';
 import { startFollowUps } from './followups.js';
 import { deskRouter } from './routes/desk.js';
@@ -82,9 +86,11 @@ app.get('/api/health', async (req, res) => {
 });
 /* tables are being created or changed (first start after an update), or MySQL is not reachable yet */
 app.use('/api', (req, res, next) => (dbReady ? next() : res.status(503).json({ error: dbProblem ? dbProblem.text : 'Square is preparing its database. Try again in a few seconds.', code: 'db_down' })));
+app.use('/api', activity);                             // activity log: every change, sign-in and download
 app.use('/api/auth', authRouter);
 app.use('/api', zohoPublicRouter);
 app.use('/api', uploadPublicRouter);                 // candidate upload links (no sign-in; the link's token is the key)
+app.use('/api', invitePublicRouter);                 // candidate invites: the candidate fills in the details
 app.get('/u/:token', uploadPage);
 app.use('/api', requireAuth, clientGate);              // client portal accounts: only their own cases (src/clientaccess.js)
 app.use('/api', requireAuth, dataRouter);
@@ -98,6 +104,8 @@ app.use('/api', requireAuth, workflowRouter);          // CRT → Team Lead → 
 app.use('/api', requireAuth, deskRouter);              // client email checkpoint, my work (dashboard), deputy, mandatory documents
 app.use('/api', requireAuth, clientZipsRouter);        // ZIP files from clients, for CRT
 app.use('/api', requireAuth, portalRouter);            // cases shared by a client in the portal
+app.use('/api', requireAuth, clientPortalRouter);      // client login: summary, insufficiencies, reports, invoices …
+app.use('/api', requireAuth, clientDeskRouter);        // our side of it: requests, invoices, activity log
 app.use('/api', requireAuth, casesRouter);             // verification teams → insufficiency → QC → reports
 app.use('/api', requireAuth, escalationsRouter);
 app.use('/api', requireAuth, zohoRouter);

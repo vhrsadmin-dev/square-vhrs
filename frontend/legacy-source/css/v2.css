@@ -458,3 +458,13 @@ tr.ap-row:focus-visible{outline:2px solid var(--primary-hover);outline-offset:-2
 
 /* client login */
 .cl-pw{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.cl-pw .input{flex:1 1 160px;min-width:0}
+
+/* client login: case summary, lists, upload; invoices and activity log (31 December 2026) */
+.cl-t{grid-template-columns:repeat(9,minmax(0,1fr))}.cl-t>*{padding:12px}.cl-c>.card-h{padding-bottom:12px}.wcl-t [data-clx=email]{min-width:190px}@media (max-width:1300px){.cl-t{grid-template-columns:repeat(5,minmax(0,1fr))}}.cl-re{padding:12px;border:1px solid var(--border);border-radius:14px;background:var(--surface-2,transparent)}.cl-re b{font-size:22px}
+.cl-l{list-style:none;margin:0;padding:0}.cl-l li{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:8px 0;border-top:1px solid var(--border);font-size:13.5px}.cl-l li:first-child{border-top:0}.cl-l .grow{min-width:0;overflow-wrap:anywhere}.cl-l small{color:var(--ink-3);font-size:12.5px}.cl-l .grow>small{display:block}
+.cl-h{font-size:14px;margin:20px 0 6px}.cl-pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px}.cl-cut,.cq-b{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cl-count{display:grid;grid-template-columns:200px minmax(0,1fr);gap:16px;align-items:start}.cl-f{margin-top:12px}.cl-f .select{width:auto;max-width:240px}.cl-f .select.cl-miss{border-color:var(--bad)}
+.cl-flt{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:var(--gap,16px)}.cl-flt .select,.cl-flt .input{width:auto}.cl-flt label{display:flex;gap:6px;align-items:center}
+.cl-done{display:flex;gap:14px;align-items:center}.cl-done>span{color:var(--ok)}.cl-done svg{width:34px;height:34px}.cl-done h2{font-size:20px;margin:0}
+.cs-res:has(label:nth-child(3)){grid-template-columns:repeat(3,minmax(0,1fr))}.cs-res .warn:has(input:checked){border-color:var(--warn)}
+@media (max-width:760px){.cl-count{grid-template-columns:minmax(0,1fr)}.cl-t{grid-template-columns:repeat(3,minmax(0,1fr))}.cl-t>*{padding:10px 12px}.cl-t b{font-size:22px}.cs-res:has(label:nth-child(3)){grid-template-columns:minmax(0,1fr)}}

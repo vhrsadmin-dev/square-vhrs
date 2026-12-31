@@ -58,7 +58,7 @@ const LOGS = { AUDIT: 5000, NOTIFS: 500 };
 
 /* a candidate in the workflow (src/workflow.js): the stage, its status and the documents are the server's. A browser with an
    older copy of the record (other rev) can't write old details back either. */
-const WF_KEYS = ['de', 'exec', 'result', 'done', 'wfStage', 'rev', 'docCol', 'docPct'], WF_OPEN = ['status', 'group', 'checks', 'total', 'deChecks'];
+const WF_KEYS = ['de', 'exec', 'result', 'done', 'wfStage', 'rev', 'docCol', 'docPct', 'self'], WF_OPEN = ['status', 'group', 'checks', 'total', 'deChecks'];
 const WF_DETAILS = ['name', 'first', 'last', 'mobile', 'email', 'dob', 'dobIso', 'age', 'gender', 'father', 'empCode', 'ref', 'city', 'address', 'remarks', 'deStatus'];
 function keepWorkflow(now, was) {
   const old = (+now.rev || 0) !== (+was.rev || 0), out = { ...now }, keep = [...WF_KEYS, ...WF_OPEN, ...(old ? WF_DETAILS : [])];

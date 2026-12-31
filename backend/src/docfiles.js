@@ -7,11 +7,17 @@ import { fail } from './workflow.js';
 export const UNSORTED = 'doc:unsorted';
 export const FILE_MAX = 10 * 1048576, ZIP_MAX = 40 * 1048576;
 const ZIP_FILES = 60, ZIP_TOTAL = 150 * 1048576;
-const TYPE = { pdf: 'application/pdf', jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', bmp: 'image/bmp', tif: 'image/tiff' };
+const TYPE = { pdf: 'application/pdf', jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', bmp: 'image/bmp', tif: 'image/tiff',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', doc: 'application/msword', xls: 'application/vnd.ms-excel' };
+/** kind → type, for documents we keep (PDF, photo, Word, Excel); '' = not one of them */
+export const typeOf = (buf, name) => TYPE[kindOf(buf, name)] || '';
 
-/** the real kind of a file from its first bytes, whatever its name says: pdf · jpg · png · webp · bmp · tif · zip · '' */
-export function kindOf(buf) {
-  const sig = buf.subarray(0, 12).toString('hex');
+/** the real kind of a file from its first bytes, whatever its name says: pdf · jpg · png · webp · bmp · tif · docx · xlsx · doc · xls · zip · ''
+    Word and Excel files are ZIP (docx, xlsx) or OLE (doc, xls) inside; there the name tells which one */
+export function kindOf(buf, name = '') {
+  const sig = buf.subarray(0, 12).toString('hex'), ext = (/\.(docx?|xlsx?)$/i.exec(name) || [])[1]?.toLowerCase();
+  if (/^504b0304/.test(sig) && /x$/.test(ext || '') && buf.subarray(0, 4096).includes('[Content_Types].xml')) return ext;
+  if (/^d0cf11e0a1b11ae1/.test(sig)) return ext === 'doc' || ext === 'xls' ? ext : '';
   return /^25504446/.test(sig) ? 'pdf' : /^ffd8ff/.test(sig) ? 'jpg' : /^89504e47/.test(sig) ? 'png' : /^52494646.{8}57454250/.test(sig) ? 'webp' : /^424d/.test(sig) ? 'bmp' : /^(49492a00|4d4d002a)/.test(sig) ? 'tif' : /^504b0304/.test(sig) ? 'zip' : '';
 }
 const clean = n => String(n || '').replace(/[\\/\r\n\0]/g, '_').slice(-200);
@@ -35,18 +41,18 @@ export function openZip(buf) {
     const from = head + 30 + buf.readUInt16LE(head + 26) + buf.readUInt16LE(head + 28), raw = buf.subarray(from, from + size);
     let out; try { out = how ? zlib.inflateRawSync(raw, { maxOutputLength: FILE_MAX }) : Buffer.from(raw); } catch { skipped.push(name); continue; }
     if ((real += out.length) > ZIP_TOTAL) fail(413, 'The documents in this ZIP file are too large together.');
-    const k = kindOf(out); if (!TYPE[k]) { skipped.push(name); continue; }
+    const k = kindOf(out, name); if (!TYPE[k]) { skipped.push(name); continue; }
     files.push({ name: clean(name), type: TYPE[k], buf: out });
   }
-  if (!files.length) fail(400, 'There is no PDF or image in this ZIP file.');
+  if (!files.length) fail(400, 'There is no PDF, photo, Word or Excel file in this ZIP file.');
   return { files, skipped };
 }
 /** one upload → the files to store. A ZIP becomes its documents */
 export function unpack(name, buf) {
   if (!buf.length) fail(400, 'The file is empty.');
-  const k = kindOf(buf);
+  const k = kindOf(buf, name);
   if (k === 'zip') { if (buf.length > ZIP_MAX) fail(413, 'A ZIP file can be up to 40 MB.'); return openZip(buf); }
-  if (!TYPE[k]) fail(400, 'Upload a PDF, a photo (JPG, PNG, WEBP, TIFF) or a ZIP file.');
+  if (!TYPE[k]) fail(400, 'Upload a PDF, a photo (JPG, PNG, WEBP, TIFF), a Word or Excel file, or a ZIP file.');
   if (buf.length > FILE_MAX) fail(413, 'Files can be up to 10 MB.');
   return { files: [{ name: clean(name) || `document.${k}`, type: TYPE[k], buf }], skipped: [] };
 }

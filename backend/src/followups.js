@@ -9,6 +9,7 @@ import { setCheck, confirmName } from './casework.js';
 import { sendWork } from './workmail.js';
 import { docState } from './docrules.js';
 import { watchMails } from './mailwatch.js';
+import { flushMails } from './notices.js';
 import { ensureUploadTables, linkUrl } from './routes/uploadlinks.js';
 
 const DAY = 86400e3, sql = d => new Date(d).toISOString().slice(0, 19).replace('T', ' ');
@@ -91,6 +92,6 @@ export async function findReplies() {
 
 export function startFollowUps(minutes = 5) {
   let busy = false;
-  const run = async () => { if (busy) return; busy = true; try { for (const f of [watchMails, findReplies, followUpChecks, remindCandidates]) await f().catch(e => console.warn(`[follow-ups] ${f.name}:`, e.message)); } finally { busy = false; } };
+  const run = async () => { if (busy) return; busy = true; try { for (const f of [watchMails, findReplies, followUpChecks, remindCandidates, flushMails]) await f().catch(e => console.warn(`[follow-ups] ${f.name}:`, e.message)); } finally { busy = false; } };
   setTimeout(run, 15000); setInterval(run, minutes * 60e3).unref();
 }

@@ -760,8 +760,8 @@ const NAV = [
   { g: 'Operations', items: [['batches', 'Batches & DE Allocation', 'layers', INT], ['checkforms', 'Data Entry', 'square-check-big', [...R_MAIL, 'executive']],
     ['vf-address', 'Address Team', 'house', R_VER, 0, 'Verification'], ['vf-employment', 'Employment Team', 'briefcase', R_VER, 0, 'Verification'], ['vf-education', 'Education Team', 'graduation-cap', R_VER, 0, 'Verification'], ['vf-checks', 'Checks Team', 'list-checks', R_VER, 0, 'Verification'],
     ['insufficiency', 'Insufficiency', 'circle-pause', [...R_TL, 'crt'], 5], ['suggestion', 'Suggestion & Negative Intimation', 'triangle-alert', [...R_TL, 'crt']], ['addcost', 'Additional Cost', 'indian-rupee', [...R_TL, 'crt']]] },
-  { g: 'Quality & Reports', items: [['qc-allocation', 'QC Allocation', 'user-check', [...R_TL, 'qc']], ['qc-verification', 'QC Verification', 'clipboard-check', [...R_TL, 'qc'], 8], ['reports', 'Final Report Submission', 'file-check-2', [...R_TL, 'qc'], 4]] },
-  { g: 'Master Setup', items: [['users', 'User Management', 'user-cog', R_MGR], ['catalogue', 'Check Master', 'list-checks', [...R_MGR, 'qc']], ['vendors', 'Vendor Master', 'truck', R_VER], ['status-master', 'Status Master', 'tag', R_MGR], ['forms', 'Form Templates', 'layout-template', R_MGR], ['tat', 'TAT Master', 'timer', R_MGR], ['email-templates', 'Email Templates', 'mail', R_MGR], ['notification-rules', 'Notification Rules', 'bell', R_MGR]] },
+  { g: 'Quality & Reports', items: [['qc-allocation', 'QC Allocation', 'user-check', [...R_TL, 'qc']], ['qc-verification', 'QC Verification', 'clipboard-check', [...R_TL, 'qc'], 8], ['reports', 'Final Report Submission', 'file-check-2', [...R_TL, 'qc'], 4], ['invoices', 'Invoices', 'receipt-indian-rupee', [...R_MGR, 'crt']]] },
+  { g: 'Master Setup', items: [['users', 'User Management', 'user-cog', R_MGR], ['catalogue', 'Check Master', 'list-checks', [...R_MGR, 'qc']], ['vendors', 'Vendor Master', 'truck', R_VER], ['status-master', 'Status Master', 'tag', R_MGR], ['forms', 'Form Templates', 'layout-template', R_MGR], ['tat', 'TAT Master', 'timer', R_MGR], ['email-templates', 'Email Templates', 'mail', R_MGR], ['notification-rules', 'Notification Rules', 'bell', R_MGR], ['activity-log', 'Activity Log', 'clock', R_MGR]] },
 ];
 /* pages that are not in the menu: found in the account menu → More pages, and in search */
 const NAV_MORE = [{ g: 'More pages', items: [['allocation', 'Allocation & Workload', 'git-branch-plus', [...R_TL, 'crt']], ['thirdparty', 'Third-party Tracker', 'send', [...R_VER, 'crt']], ['qcanalytics', 'QC Analytics', 'chart-column', [...R_TL, 'qc']], ['sla', 'SLA & Escalations', 'siren', [...R_TL, 'crt']], ['mis', 'MIS Reports', 'chart-line', INT], ['billing', 'Billing & Costs', 'receipt-indian-rupee', R_MGR], ['clients', 'Client Contracts', 'building-2', R_MGR], ['audit', 'Audit & Compliance', 'scroll-text', INT], ['settings', 'Settings', 'settings', R_MGR], ['candidatelink', 'Candidate Link', 'smartphone', [...R_MGR, 'dataentry']], ['portal', 'Client Portal (preview)', 'globe', R_MGR]] }];
@@ -780,7 +780,7 @@ const NAV_DESC = {
   'status-master': 'Every status used in the app, grouped by stage.', 'email-templates': 'Templates for emails to clients and candidates.', settings: 'Duplicate rules, integrations, notifications and security.',
 };
 const CNAV = [
-  { g: 'Client Portal · Zentrix', items: [['portal', 'Dashboard', 'layout-dashboard'], ['portal-add', 'Add Candidates', 'user-plus'], ['portal-track', 'Track Candidates', 'list-checks', null, 64], ['portal-insuff', 'Insufficiency', 'circle-pause', null, 2], ['portal-reports', 'Reports', 'file-check-2'], ['portal-invoices', 'Invoices', 'receipt-indian-rupee', ['clientadmin']], ['portal-users', 'Users', 'user-cog', ['clientadmin']]] },
+  { g: 'Client Portal · Zentrix', items: [['portal', 'Dashboard', 'layout-dashboard'], ['portal-add', 'Upload New Cases', 'upload'], ['portal-track', 'Candidate Invite', 'mail'], ['portal-insuff', 'Insufficiency', 'circle-pause', null, 2], ['portal-reports', 'Reports', 'file-check-2'], ['portal-invoices', 'Invoices', 'receipt-indian-rupee', ['clientadmin']], ['portal-users', 'Users', 'user-cog', ['clientadmin']]] },
 ];
 /* pages without their own menu entry (detail pages, previews) light up the menu item they belong to,
    in the sidebar, the bottom bar and its pop-up. Modules can register more: NAV_PARENT.myDetail = 'myList'. */
@@ -846,7 +846,7 @@ function bnavModel() {
   const groups = navFor();
   if (groups.length === 1) { // client portal: a single module → its pages become the bar, overflow goes into "More"
     const it = groups[0].items, top = it.slice(0, it.length > 6 ? 5 : 6), rest = it.slice(top.length);
-    const PS = { portal: 'Home', 'portal-add': 'Add', 'portal-track': 'Track', 'portal-insuff': 'Pending', 'portal-reports': 'Reports', 'portal-invoices': 'Invoices', 'portal-users': 'Users' };
+    const PS = { portal: 'Home', 'portal-add': 'Upload', 'portal-track': 'Invite', 'portal-insuff': 'Pending', 'portal-reports': 'Reports', 'portal-invoices': 'Invoices', 'portal-users': 'Users' };
     return top.map(i => ({ link: i, label: PS[i[0]] || i[1] })).concat(rest.length ? [{ g: { g: 'More', items: rest }, label: 'More', icon: 'menu' }] : []);
   }
   return groups.map(g => g.items.length === 1 ? { link: g.items[0], label: BNAV_SHORT[g.g] || g.items[0][1] } : { g, label: BNAV_SHORT[g.g] || g.g, icon: NAV_ICON[g.g] || 'building-2' });
@@ -4192,7 +4192,10 @@ ACT.prefImport = () => modal('Import settings', `<p class="muted small u-mb-10px
 <script src="js/v2-cases.js"></script>
 <script src="js/v2-desk.js"></script>
 <script src="js/v2-clientlogin.js"></script>
+<script src="js/v2-readlist.js"></script>
 <script src="js/v2-portal.js"></script>
+<script src="js/v2-client.js"></script>
+<script src="js/v2-clientdesk.js"></script>
 <script src="js/v2-tables.js"></script>
 <script>applyTheme(); render(); sqReady();</script>
 </body>

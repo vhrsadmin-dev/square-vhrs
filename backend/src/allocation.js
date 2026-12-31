@@ -18,6 +18,7 @@ export const cleanChannel = (v, or = null) => (CHANNELS.includes(v) ? v : or);
 
 /* ---------- status tracks ---------- */
 export function tracks(stage, w = {}) {
+  if (stage === 'stop') return {};                       // stopped: both tracks stay as they were
   const collected = !!(w.collected_by || w.collected_at);
   const doc = { crt: 'Not started', tl: 'To allocate', docs: 'In progress' }[stage];
   const after = !['crt', 'tl', 'docs'].includes(stage);
