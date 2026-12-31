@@ -468,3 +468,4 @@ tr.ap-row:focus-visible{outline:2px solid var(--primary-hover);outline-offset:-2
 .cl-done{display:flex;gap:14px;align-items:center}.cl-done>span{color:var(--ok)}.cl-done svg{width:34px;height:34px}.cl-done h2{font-size:20px;margin:0}
 .cs-res:has(label:nth-child(3)){grid-template-columns:repeat(3,minmax(0,1fr))}.cs-res .warn:has(input:checked){border-color:var(--warn)}
 @media (max-width:760px){.cl-count{grid-template-columns:minmax(0,1fr)}.cl-t{grid-template-columns:repeat(3,minmax(0,1fr))}.cl-t>*{padding:10px 12px}.cl-t b{font-size:22px}.cs-res:has(label:nth-child(3)){grid-template-columns:minmax(0,1fr)}}
+.cl-count>.pt-zip{height:100%}

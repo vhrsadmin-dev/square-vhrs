@@ -548,7 +548,7 @@ const routeIcon = () => { const i = navItem(); return i ? i[2] : S.route === 'cu
 /* dark header panel: icon tile + section eyebrow come from the nav entry of the current route */
 const phNav = () => { const i = navItem(); if (!i) return null; const g = [...NAV, ...NAV_MORE, ...CNAV].find(x => x.items.includes(i)); return { g: g.g.replace(/^Client Portal · .*/, 'Client portal'), ic: i[2], t: CNAV.includes(g) ? '' : i[1], id: i[0] }; };
 const phTitle = t => { const n = phNav(); return n && n.t ? esc(n.t) : t; };   // page titles match the menu
-const phIntro = () => { const n = phNav(); return `${n ? `<span class="ph-ic" aria-hidden="true">${ic(n.ic)}</span>` : ''}<div class="ph-tx">${n ? `<span class="ph-eb">${esc(n.g)}</span>` : ''}`; };
+const phIntro = () => { const n = phNav(); return `${n ? `<span class="ph-ic" aria-hidden="true">${ic(n.ic)}</span>` : ''}<div class="ph-tx">${n && !isClient() ? `<span class="ph-eb">${esc(n.g)}</span>` : ''}`; };
 const head = (t, p, actions = '') => `<div class="fx-head">${phIntro()}<h1>${phTitle(t)}</h1>${(p = NAV_DESC[(phNav() || {}).id] || p) ? `<p>${p}</p>` : ''}</div>${actions ? `<div class="row nowr">${actions}</div>` : ''}</div>`;
 const btn = (l, o = {}) => `<button class="btn ${o.c || ''}" ${o.act ? `data-act="${o.act}"` : ''} ${o.data || ''} ${o.dis ? 'disabled' : ''} ${o.busy ? 'aria-busy="true"' : ''} ${o.title ? `title="${o.title}"` : ''}>${o.ic ? ic(o.ic, 'sm') : ''}${l}</button>`;
 const empty = (t, s, ico = 'inbox', a = '') => `<div class="empty"><div class="ei">${ic(ico, 'lg')}</div><b>${t}</b><p>${s}</p>${a ? `<div class="u-mt-14px">${a}</div>` : ''}</div>`;
